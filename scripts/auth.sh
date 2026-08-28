@@ -84,6 +84,18 @@ while IFS=$'\t' read -r -u 3 slug email; do
   fi
 
   actual="$(profile_email "$profile")"
+
+  # An unreadable response is not evidence of the wrong mailbox. Only a positive
+  # identification that disagrees justifies clearing the store below.
+  if [[ -z "$actual" ]]; then
+    echo                                                                    >&2
+    echo "UNVERIFIED $slug signed in, but the mailbox could not be read."   >&2
+    printf '%s\n' "$profile" | grep -v '^Using keyring backend' | head -6 | sed 's/^/         /' >&2
+    echo "         Leaving this store alone. Run make verify once resolved." >&2
+    blocked=$((blocked + 1))
+    continue
+  fi
+
   if [[ "$(canon_email "$actual")" != "$(canon_email "$email")" ]]; then
     echo
     echo "WRONG ACCOUNT. You signed in as $actual, expected $email." >&2

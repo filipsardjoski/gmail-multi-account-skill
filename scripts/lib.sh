@@ -64,8 +64,17 @@ report_quota_project_denied() {
   echo "         re-running make auth only re-checks."                        >&2
 }
 
-# emailAddress out of a getProfile response, tolerating gws's banner line.
+# gws writes a JSON object and then, on failure, a plain-text error line after
+# it, plus a keyring banner before it. jq parses the object and then exits 5 on
+# the trailing text, which under `set -e` kills the caller. Isolate the object.
+profile_json() {
+  printf '%s' "$1" | grep -v '^Using keyring backend' | sed -n '/^{/,/^}/p'
+}
+
+# emailAddress out of a getProfile response, or empty if it cannot be read.
+# Empty means "could not determine", never "different mailbox": callers must not
+# treat it as a mismatch, because the destructive path keys off mismatch.
 profile_email() {
-  printf '%s' "$1" | grep -v '^Using keyring backend' | jq -r '.emailAddress // empty' 2>/dev/null
+  profile_json "$1" | jq -r '.emailAddress // empty' 2>/dev/null || true
 }
 
