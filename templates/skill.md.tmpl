@@ -155,12 +155,12 @@ Exit code 2 means credentials are missing, expired, or invalid. Tell the user to
 run, with this skill's config dir exported:
 
 ```bash
-gws auth login -s gmail
+gws auth login --scopes https://www.googleapis.com/auth/gmail.modify
 ```
 
 They must sign in as **{{email}}**. Signing in as a different account writes that
 mailbox into this skill's credential store, and every later command here will
 silently hit the wrong inbox.
 
-Keep the scope list narrow. The `recommended` preset requests 85+ scopes and
-fails on unverified apps, which bites @gmail.com accounts hardest.
+Pass scope URLs explicitly. `-s gmail` only filters an interactive picker that
+opens with Cloud Platform pre-selected, so it can grant far more than Gmail.

@@ -12,11 +12,15 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=scripts/lib.sh
 source "$REPO/scripts/lib.sh"
 ACCOUNTS_DIR="${GWS_ACCOUNTS_DIR:-$HOME/.gws-accounts}"
-SCOPES="${GWS_SCOPES:-gmail}"
+# Explicit scope URLs, not -s/--services. The service picker is interactive
+# and arrives with Cloud Platform pre-selected, so -s gmail grants
+# cloud-platform to anyone who presses enter. --scopes skips the picker.
+SCOPES="${GWS_SCOPES:-https://www.googleapis.com/auth/gmail.modify}"
 
 export GOOGLE_WORKSPACE_CLI_KEYRING_BACKEND=file
 
 skipped=0
+blocked=0
 
 command -v gws >/dev/null 2>&1 || {
   echo "gws not on PATH. brew install googleworkspace-cli" >&2; exit 1; }
@@ -32,8 +36,16 @@ while IFS=$'\t' read -r -u 3 slug email; do
 
   export GOOGLE_WORKSPACE_CLI_CONFIG_DIR="$dir"
 
-  if gws gmail users getProfile --params '{"userId":"me"}' >/dev/null 2>&1; then
-    actual="$(gws gmail users getProfile --params '{"userId":"me"}' | jq -r .emailAddress)"
+  profile="$(gws gmail users getProfile --params '{"userId":"me"}' 2>&1 || true)"
+
+  if quota_project_denied "$profile"; then
+    report_quota_project_denied "$slug" "$email" "$dir"
+    blocked=$((blocked + 1))
+    continue
+  fi
+
+  actual="$(profile_email "$profile")"
+  if [[ -n "$actual" ]]; then
     if [[ "$(canon_email "$actual")" == "$(canon_email "$email")" ]]; then
       echo "ok       $slug -> $actual"
       continue
@@ -61,9 +73,17 @@ while IFS=$'\t' read -r -u 3 slug email; do
     continue
   fi
 
-  gws auth login -s "$SCOPES"
+  gws auth login --scopes "$SCOPES"
 
-  actual="$(gws gmail users getProfile --params '{"userId":"me"}' | jq -r .emailAddress)"
+  profile="$(gws gmail users getProfile --params '{"userId":"me"}' 2>&1 || true)"
+
+  if quota_project_denied "$profile"; then
+    report_quota_project_denied "$slug" "$email" "$dir"
+    blocked=$((blocked + 1))
+    continue
+  fi
+
+  actual="$(profile_email "$profile")"
   if [[ "$(canon_email "$actual")" != "$(canon_email "$email")" ]]; then
     echo
     echo "WRONG ACCOUNT. You signed in as $actual, expected $email." >&2
@@ -75,6 +95,9 @@ while IFS=$'\t' read -r -u 3 slug email; do
 done 3< <(parse_accounts "$REPO/accounts.yml")
 
 echo
+if [[ $blocked -gt 0 ]]; then
+  echo "$blocked account(s) need a Service Usage Consumer grant, see above."
+fi
 if [[ $skipped -gt 0 ]]; then
   echo "Done, but $skipped account(s) were skipped and remain unauthorised."
 else

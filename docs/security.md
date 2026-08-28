@@ -25,9 +25,12 @@ mailbox was approved. `scripts/auth.sh` announces the expected address before
 each browser opens and clears the store if the wrong one comes back. Run
 `make verify` after any re-auth.
 
-**Scope creep.** `make auth` requests `gmail` only. Adding `drive` or `calendar`
-widens what every skill on that account can reach. Authorise the narrowest set
-that does the job.
+**Scope creep.** `make auth` requests `https://www.googleapis.com/auth/gmail.modify`
+explicitly, by URL. It deliberately does not use `-s gmail`: that flag only
+filters an interactive picker, and the picker opens with Cloud Platform
+pre-selected, so pressing enter grants `cloud-platform` too. Passing scope URLs
+means the granted set cannot be changed by a keystroke. Adding `drive` or
+`calendar` widens what every skill on that account can reach.
 
 **Anything with shell access.** These are local files readable by your user. The
 isolation is against confusion, not against an attacker already on the machine.

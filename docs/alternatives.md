@@ -82,7 +82,7 @@ Known problems, accepted:
   accounts, which is why this repo uses config directories instead
 - No draft helper, hence `bin/gws-draft`
 - Testing-mode scope cap near 25 breaks the `recommended` preset on @gmail.com
-  accounts, hence `-s gmail`
+  accounts, hence the explicit `--scopes` URL rather than a preset
 
 ## Rejected outright
 

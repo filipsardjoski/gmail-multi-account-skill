@@ -36,3 +36,36 @@ canon_email() {
   esac
   printf '%s@%s' "$local_part" "$domain"
 }
+
+# gws sends the OAuth client's project_id as the quota project on every API
+# call, so an account that is not a principal on that project is refused even
+# though its OAuth consent succeeded. The account that owns the project works,
+# which makes this read as a problem with the mailbox rather than with IAM.
+#
+# project_id cannot simply be removed from client_secret.json: gws requires the
+# field and rejects the file without it, which breaks token refresh.
+quota_project_denied() {
+  printf '%s' "$1" | grep -q 'serviceusage.services.use\|does not have required permission to use project'
+}
+
+report_quota_project_denied() {
+  local slug="$1" email="$2" dir="$3" project
+  project="$(jq -r '.installed.project_id // .web.project_id // "YOUR_PROJECT"' "$dir/client_secret.json" 2>/dev/null)"
+  echo                                                                        >&2
+  echo "BLOCKED  $slug is authenticated, but cannot call the API."            >&2
+  echo "         $email is not a principal on project $project."              >&2
+  echo                                                                        >&2
+  echo "         Grant it Service Usage Consumer:"                            >&2
+  echo "           https://console.cloud.google.com/iam-admin/iam?project=$project" >&2
+  echo "           principal:  $email"                                        >&2
+  echo "           role:       roles/serviceusage.serviceUsageConsumer"       >&2
+  echo                                                                        >&2
+  echo "         Propagation takes a few minutes. Credentials are kept, so"   >&2
+  echo "         re-running make auth only re-checks."                        >&2
+}
+
+# emailAddress out of a getProfile response, tolerating gws's banner line.
+profile_email() {
+  printf '%s' "$1" | grep -v '^Using keyring backend' | jq -r '.emailAddress // empty' 2>/dev/null
+}
+

@@ -132,14 +132,19 @@ export GOOGLE_WORKSPACE_CLI_KEYRING_BACKEND=file
 
 for a in personal work sacrificial; do
   echo "=== now authorising: $a ==="
-  GOOGLE_WORKSPACE_CLI_CONFIG_DIR=~/.gws-accounts/$a gws auth login -s gmail
+  GOOGLE_WORKSPACE_CLI_CONFIG_DIR=~/.gws-accounts/$a \\
+    gws auth login --scopes https://www.googleapis.com/auth/gmail.modify
 done
 ```
 
-Keep `-s gmail`. The `recommended` preset requests 85+ scopes and unverified
-apps are capped near 25, which fails hardest on @gmail.com accounts. Add
-`calendar` or `drive` to the list only if you want those too, and note that
-widening scope here widens what a skill can reach.
+Pass scope URLs explicitly, not `-s gmail`. `-s` only filters an interactive
+picker, and that picker opens with **Cloud Platform pre-selected**, so anyone
+who presses enter grants `cloud-platform` alongside Gmail. That is broad access
+to the Cloud project, and nothing here needs it. `--scopes` skips the picker.
+
+`gmail.modify` covers read, search, compose, draft and label, and deliberately
+cannot permanently delete. Widening this widens what every skill on that account
+can reach, so add `calendar` or `drive` only if you actually want them.
 
 The file keyring backend matters. With the OS keyring, all three accounts share
 one keychain entry and can collide. With `file`, each config dir gets its own
