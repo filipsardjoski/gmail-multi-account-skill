@@ -7,6 +7,8 @@
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/lib.sh
+source "$REPO/scripts/lib.sh"
 ACCOUNTS_DIR="${GWS_ACCOUNTS_DIR:-$HOME/.gws-accounts}"
 SKILLS_DIR="${CLAUDE_SKILLS_DIR:-$HOME/.claude/skills}"
 
@@ -14,13 +16,6 @@ export GOOGLE_WORKSPACE_CLI_KEYRING_BACKEND=file
 
 fail=0
 
-parse() {
-  awk '
-    /^[[:space:]]*-[[:space:]]*slug:/ { slug=$0; sub(/.*slug:[[:space:]]*/,"",slug) }
-    /^[[:space:]]*email:/ { email=$0; sub(/.*email:[[:space:]]*/,"",email);
-                            if (slug != "") { print slug "\t" email; slug="" } }
-  ' "$REPO/accounts.yml"
-}
 
 printf '%-24s %-32s %s\n' SLUG EXPECTED ACTUAL
 printf '%-24s %-32s %s\n' ------------------------ -------------------------------- ------
@@ -45,17 +40,18 @@ while IFS=$'\t' read -r slug email; do
     fail=1; continue
   fi
 
-  if [[ "$actual" != "$email" ]]; then
+  if [[ "$(canon_email "$actual")" != "$(canon_email "$email")" ]]; then
     printf '%-24s %-32s %s\n' "$slug" "$email" "$actual  <-- MISMATCH"
     fail=1; continue
   fi
 
+  canon="$(canon_email "$actual")"
   case " $seen_emails " in
-    *" $actual "*)
+    *" $canon "*)
       printf '%-24s %-32s %s\n' "$slug" "$email" "$actual  <-- DUPLICATE"
       fail=1; continue ;;
   esac
-  seen_emails="$seen_emails $actual"
+  seen_emails="$seen_emails $canon"
 
   if [[ ! -e "$SKILLS_DIR/gmail-$slug" ]]; then
     printf '%-24s %-32s %s\n' "$slug" "$email" "$actual  (skill not installed)"
@@ -63,7 +59,7 @@ while IFS=$'\t' read -r slug email; do
   fi
 
   printf '%-24s %-32s %s\n' "$slug" "$email" "$actual"
-done < <(parse)
+done < <(parse_accounts "$REPO/accounts.yml")
 
 echo
 if [[ $fail -eq 0 ]]; then

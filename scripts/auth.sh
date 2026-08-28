@@ -9,6 +9,8 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/lib.sh
+source "$REPO/scripts/lib.sh"
 ACCOUNTS_DIR="${GWS_ACCOUNTS_DIR:-$HOME/.gws-accounts}"
 SCOPES="${GWS_SCOPES:-gmail}"
 
@@ -22,13 +24,6 @@ command -v jq >/dev/null 2>&1 || {
   echo "jq not on PATH. brew install jq" >&2; exit 1; }
 
 # slug<TAB>email, straight out of the manifest
-parse() {
-  awk '
-    /^[[:space:]]*-[[:space:]]*slug:/ { slug=$0; sub(/.*slug:[[:space:]]*/,"",slug) }
-    /^[[:space:]]*email:/ { email=$0; sub(/.*email:[[:space:]]*/,"",email);
-                            if (slug != "") { print slug "\t" email; slug="" } }
-  ' "$REPO/accounts.yml"
-}
 
 while IFS=$'\t' read -r -u 3 slug email; do
   [[ -z "$slug" ]] && continue
@@ -39,7 +34,7 @@ while IFS=$'\t' read -r -u 3 slug email; do
 
   if gws gmail users getProfile --params '{"userId":"me"}' >/dev/null 2>&1; then
     actual="$(gws gmail users getProfile --params '{"userId":"me"}' | jq -r .emailAddress)"
-    if [[ "$actual" == "$email" ]]; then
+    if [[ "$(canon_email "$actual")" == "$(canon_email "$email")" ]]; then
       echo "ok       $slug -> $actual"
       continue
     fi
@@ -69,7 +64,7 @@ while IFS=$'\t' read -r -u 3 slug email; do
   gws auth login -s "$SCOPES"
 
   actual="$(gws gmail users getProfile --params '{"userId":"me"}' | jq -r .emailAddress)"
-  if [[ "$actual" != "$email" ]]; then
+  if [[ "$(canon_email "$actual")" != "$(canon_email "$email")" ]]; then
     echo
     echo "WRONG ACCOUNT. You signed in as $actual, expected $email." >&2
     echo "Clearing this store so it cannot be used by mistake." >&2
@@ -77,7 +72,7 @@ while IFS=$'\t' read -r -u 3 slug email; do
     exit 1
   fi
   echo "ok       $slug -> $actual"
-done 3< <(parse)
+done 3< <(parse_accounts "$REPO/accounts.yml")
 
 echo
 if [[ $skipped -gt 0 ]]; then

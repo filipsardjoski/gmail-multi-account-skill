@@ -152,6 +152,13 @@ example that gives:
 To change one, edit `accounts.yml` and run `make skills`. Do not hand-edit
 `skills/`, it is regenerated from scratch on every run.
 
+For a Gmail address, either spelling works: `j.doe@gmail.com` and
+`jdoe@gmail.com` are one mailbox, and `make auth` and `make verify`
+compare the mailbox rather than the string. That matters because the check is
+destructive, and the console does not always show the spelling the API
+returns. Dots and `+tags` are only collapsed for gmail.com and
+googlemail.com; on every other domain they are significant and are kept.
+
 `accounts.yml` is gitignored, as is the `skills/` it produces. Neither is in the
 repo, so a fresh clone starts from `accounts.example.yml`.
 
