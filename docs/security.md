@@ -72,7 +72,15 @@ Admin console rather than anything in this repo.
 
 ## Token expiry
 
-Leaving the OAuth app in Testing status means Google expires refresh tokens after
-seven days. Moving it to In production stops that, at the cost of one unverified
-app warning per account during consent. Verification is only needed above 100
-users. See [setup.md](setup.md).
+An OAuth app in Testing that uses restricted scopes, as Gmail's are, has its
+refresh tokens expired by Google after seven days. Re-running `make auth` is the
+fix, weekly.
+
+Moving to In production stops the expiry, but it is not a toggle: publishing an
+External app requires an authorized domain you have verified ownership of, plus
+a live home page and privacy policy on it. Unverified is fine past that point,
+it only costs a warning screen per account at consent, and verification proper
+is a separate process aimed at apps with real user bases.
+
+Either status is defensible for a handful of your own mailboxes. Neither changes
+what the skills can reach. See [setup.md](setup.md).

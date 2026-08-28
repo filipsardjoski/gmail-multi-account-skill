@@ -38,16 +38,46 @@ gws --version
 
 ## 2. Google Cloud, done once for all three
 
-If you have `gcloud` installed, `gws auth setup` automates most of this.
-Otherwise, by hand:
+If you have `gcloud` installed, `gws auth setup` automates the project and
+client. It cannot set publishing status, which is console only.
 
-1. Create a project, enable the **Gmail API**
-2. OAuth consent screen: **External**, add all three addresses as test users
-3. Credentials → OAuth client ID → **Desktop app**, download the JSON
-4. Set publishing status to **In production**. In Testing, Google expires
-   refresh tokens after 7 days and you re-authorise all three every week. In
-   production with an unverified app you click through one warning screen per
-   account and the tokens stop expiring.
+By hand, in the [Google Auth Platform](https://console.cloud.google.com/auth/overview)
+console, signed in as the account that should own the project:
+
+1. Create a project and enable the **Gmail API**.
+2. **Branding**: app name, user support email, developer contact email. Leave
+   the app logo empty; uploading one forces the app into verification.
+3. **Audience**: user type **External**.
+4. **Clients** → Create client → **Desktop app** → download the JSON.
+5. **Data access**: leave the scope list empty. `gws` requests scopes at login.
+   Declaring Gmail's restricted scopes here starts a verification requirement
+   you do not need in order to reach your own mailboxes.
+
+Then choose a publishing status. This is the one decision here with a real cost
+either way, and it is worth reading both before picking.
+
+### Testing
+
+Add each address under **Audience → Test users**. They can authorise straight
+away. The app stays unverified, so consent shows a warning screen you click
+through once per account.
+
+The cost: for apps in Testing that use restricted scopes, and Gmail's are
+restricted, Google expires refresh tokens after **seven days**. You re-run
+`make auth` weekly. It is guided and takes under a minute, but it does not stop.
+
+### In production
+
+Refresh tokens stop expiring. Getting there is not a toggle. **Publish app**
+stays greyed out until the consent screen is complete, and for an External app
+that means an **Authorized domain** you have proven you own, plus a live
+**application home page** and **privacy policy** at real URLs on that domain.
+A domain, verified in Search Console, and two pages that actually resolve.
+
+If you already have a domain, it is an hour of work once. If you do not,
+Testing plus weekly re-auth is the honest answer. Nothing else in this repo
+changes: `make auth` and `make verify` behave identically under either status,
+and neither reads the publishing status.
 
 Copy the client JSON into each config dir:
 
