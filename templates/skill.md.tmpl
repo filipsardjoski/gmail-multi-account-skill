@@ -39,42 +39,47 @@ gws gmail +triage
 gws gmail users messages list \
   --params '{"userId":"me","q":"is:unread newer_than:7d","maxResults":20}'
 
-# one message with body
-gws gmail users messages get \
-  --params '{"userId":"me","id":"MESSAGE_ID","format":"full"}'
+# one message, decoded to plain text, with From/To/Subject/Date
+gws gmail +read --id MESSAGE_ID --headers
 
 # whole thread
 gws gmail users threads get \
   --params '{"userId":"me","id":"THREAD_ID","format":"full"}'
 ```
 
-`messages list` returns ids only, so follow up with `get` on the ones that
+`messages list` returns ids only, so follow up with `+read` on the ones that
 matter. Read the thread before drafting a reply, so the draft answers what was
 actually said rather than the snippet.
 
-Bodies come back base64url encoded, but where they sit varies by message. A
-plain message puts the body at `payload.body.data`; a multipart one at
-`payload.parts[].body.data`; one carrying an attachment nests it a level deeper
+Prefer `+read` over pulling `payload` apart yourself. It handles base64url
+decoding, picks the text part out of a multipart message, and converts
+HTML-only mail to plain text. Add `--format json` if you want the body as a
+field rather than as text.
+
+### If you have to decode by hand
+
+Only if `+read` will not do, for instance when you need a header it does not
+surface. Bodies are base64url encoded and their location varies: a plain
+message keeps the body at `payload.body.data`, a multipart one at
+`payload.parts[].body.data`, one carrying an attachment nests it a level deeper
 still. Recursive descent covers all three:
 
 ```bash
-... | jq -r '[ .payload | .. | objects
-               | select(.mimeType? == "text/plain") | .body.data? // empty
-             ] | first // empty' \
-    | tr '_-' '/+' \
-    | awk '{ n = length($0) % 4; if (n) printf "%s%s\n", $0, substr("===", 1, 4 - n); else print }' \
-    | base64 -d
+gws gmail users messages get --params '{"userId":"me","id":"MESSAGE_ID","format":"full"}' \
+  | jq -r '[ .payload | .. | objects
+             | select(.mimeType? == "text/plain") | .body.data? // empty
+           ] | first // empty' \
+  | tr '_-' '/+' \
+  | awk '{ n = length($0) % 4; if (n) printf "%s%s\n", $0, substr("===", 1, 4 - n); else print }' \
+  | base64 -d
 ```
 
-Two traps this avoids. Indexing `payload.parts[]` directly returns nothing at
-all for a single-part message and nothing for one with an attachment, and it
-fails silently at exit 0, so an empty body looks like an empty email rather than
-a bug. And `base64 -d` on macOS drops the last one or two characters of
-unpadded input instead of erroring, which is why the `awk` line restores
-padding first. Without it, bodies come back quietly truncated.
-
-If a message has no `text/plain` part at all, it is HTML-only. Ask for it as
-`text/html` and say so, rather than reporting the mail as empty.
+Two traps that pipeline avoids. Indexing `payload.parts[]` directly returns
+nothing for a single-part message and nothing for one with an attachment, and
+it fails silently at exit 0, so an empty body looks like an empty email rather
+than a bug. And `base64 -d` on macOS drops the last one or two characters of
+unpadded input instead of erroring, which is why the `awk` line restores padding
+first. Without it, bodies come back quietly truncated.
 
 ## Drafting
 
