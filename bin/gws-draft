@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# gws-draft — save a Gmail draft via gws.
+#
+# gws ships +send, +reply, +reply-all and +forward, but no draft helper.
+# This builds the RFC822 message, base64url encodes it, and posts it to
+# users.drafts.create so nothing leaves the account until you press send
+# in Gmail.
+#
+# Reads GOOGLE_WORKSPACE_CLI_CONFIG_DIR from the environment, so whichever
+# account the calling skill pinned is the account this writes to.
+#
+#   gws-draft --to a@b.com --subject "Hi" --body-file /tmp/body.txt
+#   gws-draft --reply-to MESSAGE_ID --body-file /tmp/body.txt
+
+set -euo pipefail
+
+TO=""; SUBJECT=""; BODY=""; BODY_FILE=""; CC=""; REPLY_TO=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --to)         TO="$2"; shift 2 ;;
+    --subject)    SUBJECT="$2"; shift 2 ;;
+    --body)       BODY="$2"; shift 2 ;;
+    --body-file)  BODY_FILE="$2"; shift 2 ;;
+    --cc)         CC="$2"; shift 2 ;;
+    --reply-to)   REPLY_TO="$2"; shift 2 ;;
+    *) echo "unknown flag: $1" >&2; exit 3 ;;
+  esac
+done
+
+if [[ -n "$BODY_FILE" ]]; then
+  BODY="$(cat "$BODY_FILE")"
+fi
+[[ -z "$BODY" ]] && { echo "need --body or --body-file" >&2; exit 3; }
+
+THREAD_ARG=""
+
+if [[ -n "$REPLY_TO" ]]; then
+  # Pull threading headers off the message being answered.
+  META="$(gws gmail users messages get \
+    --params "{\"userId\":\"me\",\"id\":\"$REPLY_TO\",\"format\":\"metadata\",\"metadataHeaders\":[\"From\",\"Subject\",\"Message-ID\"]}")"
+
+  THREAD_ID="$(echo "$META" | jq -r '.threadId')"
+  MSGID="$(echo "$META"  | jq -r '.payload.headers[] | select(.name|ascii_downcase=="message-id") | .value')"
+  FROM="$(echo "$META"   | jq -r '.payload.headers[] | select(.name|ascii_downcase=="from")       | .value')"
+  SUBJ="$(echo "$META"   | jq -r '.payload.headers[] | select(.name|ascii_downcase=="subject")    | .value')"
+
+  [[ -z "$TO" ]] && TO="$FROM"
+  case "$SUBJ" in
+    [Rr][Ee]:*) SUBJECT="$SUBJ" ;;
+    *)          SUBJECT="Re: $SUBJ" ;;
+  esac
+  THREAD_ARG=",\"threadId\":\"$THREAD_ID\""
+  EXTRA_HEADERS="In-Reply-To: $MSGID
+References: $MSGID
+"
+else
+  [[ -z "$TO" || -z "$SUBJECT" ]] && { echo "need --to and --subject" >&2; exit 3; }
+  EXTRA_HEADERS=""
+fi
+
+CC_HEADER=""
+[[ -n "$CC" ]] && CC_HEADER="Cc: $CC
+"
+
+RAW="$(printf 'To: %s\n%s%sSubject: %s\nContent-Type: text/plain; charset="UTF-8"\nMIME-Version: 1.0\n\n%s' \
+  "$TO" "$CC_HEADER" "$EXTRA_HEADERS" "$SUBJECT" "$BODY" \
+  | base64 | tr -d '\n' | tr '+/' '-_')"
+
+gws gmail users drafts create \
+  --params '{"userId":"me"}' \
+  --json "{\"message\":{\"raw\":\"$RAW\"$THREAD_ARG}}"

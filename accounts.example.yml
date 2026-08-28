@@ -1,0 +1,33 @@
+# Copy this to accounts.yml and edit it. accounts.yml is gitignored, because it
+# holds real addresses and is specific to your machine.
+#
+#   cp accounts.example.yml accounts.yml
+#   $EDITOR accounts.yml
+#   make skills
+#
+# One entry per mailbox. Add a fourth by adding a fourth entry, then rerunning
+# `make skills && make install && make auth`.
+#
+# slug   config dir name and skill suffix. Lowercase letters, digits and single
+#        hyphens only. Skill names reject dots and underscores, so an address
+#        like a.b@gmail.com needs a slug written some other way.
+# email  the mailbox. This string is what triggers the skill and what
+#        `make verify` checks the credential store against, so it must be exact.
+# role   short parenthetical shown in the skill description
+# hint   comma-separated subject matter that should route to this account
+
+accounts:
+  - slug: personal
+    email: you@example.com
+    role: Personal Gmail
+    hint: personal mail, receipts, family, subscriptions
+
+  - slug: work
+    email: you@example.org
+    role: Work account, Google Workspace
+    hint: colleagues, customers, support, partners
+
+  - slug: sacrificial
+    email: you.signups@example.com
+    role: Sacrificial Gmail
+    hint: signups, newsletters, anything you never want in the main inbox

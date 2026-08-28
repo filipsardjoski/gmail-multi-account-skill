@@ -1,0 +1,23 @@
+# Your real account list. Copy accounts.example.yml to accounts.yml and edit.
+# Kept out of the tree so a public clone carries no real addresses.
+accounts.yml
+
+# Generated from accounts.yml, so it contains real addresses too. Rebuild with
+# `make skills` after cloning.
+skills/
+
+# Credentials never belong in the tree. They live in ~/.gws-accounts/<slug>/.
+# If any of these ever shows up in `git status`, something copied a credential
+# here and the fix is to find out what, not to add an exception.
+client_secret*.json
+credentials.json
+token.json
+.encryption_key
+.env
+
+# Local tool state
+.claude/settings.local.json
+
+.DS_Store
+__pycache__/
+*.pyc
