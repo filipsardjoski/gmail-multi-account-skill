@@ -15,8 +15,8 @@ parse_accounts() {
 #
 # This exists because the check it feeds is destructive: auth.sh clears a
 # credential store when the mailbox that came back is not the one expected. A
-# byte comparison would fire on j.doe@gmail.com vs jdoe@gmail.com,
-# which are one mailbox, and delete a credential that was correct.
+# byte comparison would fire on j.doe@gmail.com vs jdoe@gmail.com, which are
+# one mailbox, and delete a credential that was correct.
 #
 # Gmail ignores dots in the local part, ignores everything after a +, and treats
 # googlemail.com as gmail.com. Other domains get only a lowercase: dots and plus

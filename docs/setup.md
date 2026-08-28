@@ -1,6 +1,6 @@
 # Three Gmail skills on top of gws
 
-One `gws` binary, three config directories, three skills. Each skill exports
+One `gws` binary, one config directory per account, one skill per account. Each skill exports
 `GOOGLE_WORKSPACE_CLI_CONFIG_DIR` pointed at its own credential store, so the
 account is a property of the environment rather than an argument I can fill in
 wrong.
@@ -36,7 +36,7 @@ brew install googleworkspace-cli
 gws --version
 ```
 
-## 2. Google Cloud, done once for all three
+## 2. Google Cloud, done once for every account
 
 If you have `gcloud` installed, `gws auth setup` automates the project and
 client. It cannot set publishing status, which is console only.
@@ -111,7 +111,45 @@ mkdir -p ~/.claude/skills
 cp -r skills/gmail-* ~/.claude/skills/
 ```
 
-## 4. Authorise each account
+## 4. Let the other accounts use the project
+
+Skip this only if you are setting up a single mailbox, and that mailbox owns the
+Cloud project.
+
+gws sends the OAuth client's `project_id` as the quota project on every API
+call. Google then requires the calling account to hold
+`serviceusage.services.use` on that project. The account that created the
+project has it implicitly. Every other account does not, so it authorises
+successfully and the very next call fails:
+
+```
+error[api]: Caller does not have required permission to use project <project>.
+Grant the caller the roles/serviceusage.serviceUsageConsumer role...
+```
+
+This is easy to misread, because consent worked and only one of your accounts
+is broken. It is not a problem with that mailbox.
+
+Signed in as the account that **owns the project**, at
+`https://console.cloud.google.com/iam-admin/iam?project=<your-project>`:
+
+1. **Grant access**
+2. **New principals**: every address in `accounts.yml` except the project owner
+3. **Role**: filter for `Service Usage` and pick **Service Usage Consumer**
+4. Save, and allow a few minutes to propagate
+
+Do this as the project owner, not as the account being granted. An account that
+is not yet a principal cannot open the project's IAM page at all, which sends
+you round in a circle.
+
+The role permits using this project's enabled APIs and quota. It grants no
+access to mail and no path from one credential store to another, so it does not
+weaken the isolation the rest of this repo is built on.
+
+`make auth` detects this error, names the account and project, prints the grant
+needed, and carries on to the next account rather than aborting.
+
+## 5. Authorise each account
 
 One at a time, signing in as the matching address each time. This is the one
 mistake nothing here can catch: the credential store becomes whatever mailbox
@@ -174,7 +212,7 @@ Three different addresses in slug order. If two match, you signed into the same
 account twice. Delete that config dir's contents apart from
 `client_secret.json` and redo it.
 
-## 5. The addresses are in accounts.yml
+## 6. The addresses are in accounts.yml
 
 `accounts.yml` is the source of truth. The address in each skill's `description`
 line is what triggers the skill, and it is rendered from there. With the shipped

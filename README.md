@@ -13,8 +13,8 @@ gmail-sacrificial   you.signups@example.com
 
 Three is just the example. One entry in `accounts.yml` is one skill.
 
-Built on [gws](https://github.com/googleworkspace/cli), one binary pointed at
-three separate config directories.
+Built on [gws](https://github.com/googleworkspace/cli), one binary pointed at a
+separate config directory per account.
 
 ## The problem
 
@@ -67,10 +67,14 @@ make auth       # authorise each account, one at a time
 make verify     # confirm each store holds the mailbox it claims
 ```
 
-Google Cloud setup, scope limits, and the seven-day token expiry trap are in
-[docs/setup.md](docs/setup.md). Read that before `make auth`.
+Before `make auth` you need a Google Cloud project with an OAuth client, and,
+if you are setting up more than one mailbox, an IAM grant so the other accounts
+may use that project. Both are in [docs/setup.md](docs/setup.md), along with
+what publishing status actually costs you. Read it first: the second account
+will authorise and then fail without that grant, and the error does not say
+why.
 
-## Adding a fourth account
+## Adding another account
 
 Edit `accounts.yml`, then:
 
@@ -88,8 +92,8 @@ underscores in skill names.
 ## Layout
 
 ```
-accounts.example.yml       template for the below, the only one committed
-accounts.yml               source of truth, one entry per mailbox. Gitignored.
+accounts.example.yml       committed template, copy it to accounts.yml
+accounts.yml               your mailboxes, one entry each. Gitignored.
 templates/skill.md.tmpl    the skill body, shared by all accounts
 scripts/gen-skills.py      renders skills/ from the two above
 scripts/install.sh         symlinks skills, installs gws-draft
@@ -101,8 +105,32 @@ alternatives/python-cli/   standalone Python implementation, no gws needed
 docs/                      setup, security, and why not the other options
 ```
 
-`accounts.yml` and `skills/` are both gitignored, because both hold real
-addresses. A fresh clone has neither: copy the example and run `make skills`.
+## What is yours and what is shared
+
+Anything naming a real mailbox stays out of the repo. Committed files carry an
+`.example` suffix; the real one sits beside it and is gitignored.
+
+| Committed | Yours, gitignored | How it appears |
+|---|---|---|
+| `accounts.example.yml` | `accounts.yml` | `cp accounts.example.yml accounts.yml` |
+| — | `skills/` | `make skills` |
+| — | `~/.gws-accounts/<slug>/` | `make auth` |
+
+A fresh clone has none of the right-hand column, and that is the point: cloning
+this gets you the machinery, never anyone's mail or credentials.
+
+Credentials never enter the working tree at all. They live in
+`~/.gws-accounts/<slug>/`, encrypted at rest, one store per account.
+`.gitignore` also blocks `client_secret*.json`, `credentials.json`,
+`token.json`, `.encryption_key` and `.env` as a second line of defence. If one
+of those ever shows up in `git status`, something copied a credential into the
+tree, and the fix is to find out what rather than to add an exception.
+
+**You bring your own OAuth client.** This repo ships no credentials and no
+shared Google Cloud project. Each user creates their own, so nobody's mail
+passes through anyone else's project, and there is no shared quota, no shared
+consent screen and no user cap to run into. It is more setup than a hosted
+service would be, and it is the reason this can be published at all.
 
 ## Design notes
 
@@ -114,12 +142,29 @@ writes to `users.drafts.create`. Sending is a separate explicit command.
 config dir its own `.encryption_key`. With the OS keyring the three accounts
 share one entry and can collide.
 
-**Narrow scopes.** `make auth` requests `gmail` only. gws's `recommended` preset
-requests 85+ scopes and unverified apps are capped near 25, which fails hardest
-on @gmail.com accounts.
+**Narrow scopes, requested by URL.** `make auth` passes
+`https://www.googleapis.com/auth/gmail.modify` to `--scopes`. It deliberately
+avoids `-s gmail`: that flag filters an interactive picker rather than selecting
+scopes, and the picker opens with **Cloud Platform pre-selected**, so anyone who
+presses enter grants broad Cloud access alongside Gmail. Passing scope URLs
+means a keystroke cannot widen what was granted. `gmail.modify` covers read,
+search, compose, draft and label, and cannot permanently delete.
 
 **Email is untrusted input.** Message bodies are attacker-controlled. Each skill
 says so explicitly. See [docs/security.md](docs/security.md).
+
+## Next steps
+
+**Packaging as a Claude Code plugin.** Today this is a clone-and-run repo. A
+plugin would make it `/plugin install`-able, but it cannot simply ship the
+mailbox skills: those are generated from your `accounts.yml` and name your
+addresses. What a plugin can ship is the setup skill that walks you through
+producing them, with `make skills` still doing the generation locally. Not built
+yet.
+
+**Cross-account search** is not planned. It is the thing this design gives up on
+purpose, and adding it would mean one process holding every credential at once.
+See [docs/alternatives.md](docs/alternatives.md).
 
 ## Fallback
 
