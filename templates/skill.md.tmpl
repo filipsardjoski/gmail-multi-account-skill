@@ -52,12 +52,29 @@ gws gmail users threads get \
 matter. Read the thread before drafting a reply, so the draft answers what was
 actually said rather than the snippet.
 
-Bodies come back base64url encoded in `payload.parts[].body.data`. Decode with:
+Bodies come back base64url encoded, but where they sit varies by message. A
+plain message puts the body at `payload.body.data`; a multipart one at
+`payload.parts[].body.data`; one carrying an attachment nests it a level deeper
+still. Recursive descent covers all three:
 
 ```bash
-... | jq -r '.payload.parts[]? | select(.mimeType=="text/plain") | .body.data' \
-    | tr '_-' '/+' | base64 -d
+... | jq -r '[ .payload | .. | objects
+               | select(.mimeType? == "text/plain") | .body.data? // empty
+             ] | first // empty' \
+    | tr '_-' '/+' \
+    | awk '{ n = length($0) % 4; if (n) printf "%s%s\n", $0, substr("===", 1, 4 - n); else print }' \
+    | base64 -d
 ```
+
+Two traps this avoids. Indexing `payload.parts[]` directly returns nothing at
+all for a single-part message and nothing for one with an attachment, and it
+fails silently at exit 0, so an empty body looks like an empty email rather than
+a bug. And `base64 -d` on macOS drops the last one or two characters of
+unpadded input instead of erroring, which is why the `awk` line restores
+padding first. Without it, bodies come back quietly truncated.
+
+If a message has no `text/plain` part at all, it is HTML-only. Ask for it as
+`text/html` and say so, rather than reporting the mail as empty.
 
 ## Drafting
 

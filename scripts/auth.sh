@@ -14,8 +14,12 @@ SCOPES="${GWS_SCOPES:-gmail}"
 
 export GOOGLE_WORKSPACE_CLI_KEYRING_BACKEND=file
 
+skipped=0
+
 command -v gws >/dev/null 2>&1 || {
   echo "gws not on PATH. brew install googleworkspace-cli" >&2; exit 1; }
+command -v jq >/dev/null 2>&1 || {
+  echo "jq not on PATH. brew install jq" >&2; exit 1; }
 
 # slug<TAB>email, straight out of the manifest
 parse() {
@@ -26,7 +30,7 @@ parse() {
   ' "$REPO/accounts.yml"
 }
 
-while IFS=$'\t' read -r slug email; do
+while IFS=$'\t' read -r -u 3 slug email; do
   [[ -z "$slug" ]] && continue
   dir="$ACCOUNTS_DIR/$slug"
   mkdir -p "$dir"
@@ -56,7 +60,11 @@ while IFS=$'\t' read -r slug email; do
   echo "  Scopes:      $SCOPES"
   echo "================================================================"
   read -r -p "Press enter to open the browser, or s to skip: " answer
-  [[ "$answer" == "s" ]] && continue
+  if [[ "$answer" == "s" ]]; then
+    echo "skipped  $slug, still unauthorised"
+    skipped=$((skipped + 1))
+    continue
+  fi
 
   gws auth login -s "$SCOPES"
 
@@ -69,7 +77,12 @@ while IFS=$'\t' read -r slug email; do
     exit 1
   fi
   echo "ok       $slug -> $actual"
-done < <(parse)
+done 3< <(parse)
 
 echo
-echo "Done. Run 'make verify' any time to re-check."
+if [[ $skipped -gt 0 ]]; then
+  echo "Done, but $skipped account(s) were skipped and remain unauthorised."
+else
+  echo "Done."
+fi
+echo "Run 'make verify' any time to re-check."

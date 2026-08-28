@@ -14,6 +14,27 @@
 
 set -euo pipefail
 
+# Header values must never contain CR or LF. A newline splices arbitrary headers
+# into the message: a "Bcc: someone@else" hidden in a subject adds a recipient
+# that never appears in the body you reviewed. This applies to the flags, and
+# more importantly to the Subject and From lifted off the message being replied
+# to, which are written by whoever sent it.
+strip_crlf() { printf '%s' "$1" | tr -d '\r\n'; }
+
+# RFC 2047 encode a Subject that is not pure ASCII, so "Re: Invoice for Marz"
+# with an umlaut survives transit instead of going out as raw 8-bit bytes in a
+# header. Long subjects become one long encoded-word rather than being folded
+# into several, which mail agents accept in practice.
+# Address headers are deliberately left alone: encoding a whole "Name <a@b.com>"
+# would break the address, since only the display-name phrase may be encoded.
+encode_subject() {
+  if printf '%s' "$1" | LC_ALL=C grep -q '[^ -~]'; then
+    printf '=?UTF-8?B?%s?=' "$(printf '%s' "$1" | base64 | tr -d '\n')"
+  else
+    printf '%s' "$1"
+  fi
+}
+
 TO=""; SUBJECT=""; BODY=""; BODY_FILE=""; CC=""; REPLY_TO=""
 
 while [[ $# -gt 0 ]]; do
@@ -27,6 +48,10 @@ while [[ $# -gt 0 ]]; do
     *) echo "unknown flag: $1" >&2; exit 3 ;;
   esac
 done
+
+TO="$(strip_crlf "$TO")"
+CC="$(strip_crlf "$CC")"
+SUBJECT="$(strip_crlf "$SUBJECT")"
 
 if [[ -n "$BODY_FILE" ]]; then
   BODY="$(cat "$BODY_FILE")"
@@ -45,6 +70,10 @@ if [[ -n "$REPLY_TO" ]]; then
   FROM="$(echo "$META"   | jq -r '.payload.headers[] | select(.name|ascii_downcase=="from")       | .value')"
   SUBJ="$(echo "$META"   | jq -r '.payload.headers[] | select(.name|ascii_downcase=="subject")    | .value')"
 
+  MSGID="$(strip_crlf "$MSGID")"
+  FROM="$(strip_crlf "$FROM")"
+  SUBJ="$(strip_crlf "$SUBJ")"
+
   [[ -z "$TO" ]] && TO="$FROM"
   case "$SUBJ" in
     [Rr][Ee]:*) SUBJECT="$SUBJ" ;;
@@ -58,6 +87,8 @@ else
   [[ -z "$TO" || -z "$SUBJECT" ]] && { echo "need --to and --subject" >&2; exit 3; }
   EXTRA_HEADERS=""
 fi
+
+SUBJECT="$(encode_subject "$SUBJECT")"
 
 CC_HEADER=""
 [[ -n "$CC" ]] && CC_HEADER="Cc: $CC

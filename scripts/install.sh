@@ -42,6 +42,20 @@ for src in "$REPO"/skills/*/; do
   echo "  $name"
 done
 
+# Remove skills this repo installed previously that accounts.yml no longer
+# defines. Renaming a slug otherwise leaves the old skill in place, pointing at
+# a config dir that no longer exists, and Claude would still load it. Only
+# symlinks resolving into this repo's skills/ are touched; anything else in
+# ~/.claude/skills, including a same-named real directory, is left alone.
+for existing in "$SKILLS_DIR"/gmail-*; do
+  [[ -L "$existing" ]] || continue
+  target="$(readlink "$existing")"
+  [[ "$target" == "$REPO/skills/"* ]] || continue
+  [[ -d "$target" ]] && continue
+  echo "  removing $(basename "$existing"), no longer in accounts.yml"
+  rm -f "$existing"
+done
+
 echo "Installing gws-draft to $ACCOUNTS_DIR/bin"
 install -m 755 "$REPO/bin/gws-draft" "$ACCOUNTS_DIR/bin/gws-draft"
 
@@ -52,8 +66,12 @@ command -v jq  >/dev/null 2>&1 || missing+=("jq")
 if [[ ${#missing[@]} -gt 0 ]]; then
   echo
   echo "Missing from PATH: ${missing[*]}"
-  echo "  gws: brew install googleworkspace-cli"
-  echo "  jq:  brew install jq"
+  for m in "${missing[@]}"; do
+    case "$m" in
+      gws) echo "  gws: brew install googleworkspace-cli" ;;
+      jq)  echo "  jq:  brew install jq" ;;
+    esac
+  done
 fi
 
 echo
