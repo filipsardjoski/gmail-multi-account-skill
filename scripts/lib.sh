@@ -1,13 +1,74 @@
 #!/usr/bin/env bash
 # Shared by auth.sh and verify.sh. Not executable on its own.
 
-# slug<TAB>email, straight out of the manifest.
+# slug<TAB>email<TAB>calendar, straight out of the manifest. The third column
+# is "true" or "false". Always read all three: `read -r slug email` would fold
+# the flag into email.
+#
+# The record is emitted when the next entry starts or the file ends, not on the
+# email line, because calendar may come after email and defaults to false when
+# absent.
 parse_accounts() {
   awk '
-    /^[[:space:]]*-[[:space:]]*slug:/ { slug=$0; sub(/.*slug:[[:space:]]*/,"",slug) }
-    /^[[:space:]]*email:/ { email=$0; sub(/.*email:[[:space:]]*/,"",email);
-                            if (slug != "") { print slug "\t" email; slug="" } }
-  ' "$1"
+    function emit() {
+      if (slug != "") {
+        if (cal != "true") cal = "false"
+        print slug "\t" email "\t" cal
+      }
+      slug = ""; email = ""; cal = ""
+    }
+    /^[[:space:]]*-[[:space:]]*slug:/ { emit(); slug=$0; sub(/.*slug:[[:space:]]*/,"",slug) }
+    /^[[:space:]]*email:/    { email=$0; sub(/.*email:[[:space:]]*/,"",email) }
+    /^[[:space:]]*calendar:/ { cal=$0; sub(/.*calendar:[[:space:]]*/,"",cal); cal=tolower(cal);
+                               if (cal == "yes" || cal == "on") cal = "true" }
+    END { emit() }
+  ' "$1" | sed 's/[[:space:]]*#.*$//'
+}
+
+GMAIL_SCOPE="https://www.googleapis.com/auth/gmail.modify"
+CALENDAR_SCOPE="https://www.googleapis.com/auth/calendar.readonly"
+
+# The scopes an account's store must hold, space-separated, given the calendar
+# column from parse_accounts. Mirrors scopes_for() in gen-skills.py; the two
+# must agree or auth.sh asks for one thing and the skill documents another.
+required_scopes() {
+  local scopes="$GMAIL_SCOPE"
+  [[ "${1:-false}" == "true" ]] && scopes="$scopes $CALENDAR_SCOPE"
+  printf '%s' "$scopes"
+}
+
+# The scopes a store actually holds, one per line. Empty when the store is
+# missing, unauthorised, or gws cannot read it. Empty means "unknown", and
+# callers must not treat it as "holds nothing".
+granted_scopes() {
+  GOOGLE_WORKSPACE_CLI_CONFIG_DIR="$1" gws auth status 2>/dev/null \
+    | grep -v '^Using keyring backend' | sed -n '/^{/,/^}/p' \
+    | jq -r '.scopes[]? // empty' 2>/dev/null || true
+}
+
+# Of the required scopes (arg 1, space-separated), those not present in the
+# granted list (arg 2, newline-separated). Space-separated, empty if none.
+missing_scopes() {
+  local required="$1" granted="$2" missing="" s
+  for s in $required; do
+    if ! printf '%s\n' "$granted" | grep -qx "$s"; then
+      missing="${missing:+$missing }$s"
+    fi
+  done
+  printf '%s' "$missing"
+}
+
+# Short names for a scope list, for the verify table: gmail, gmail+calendar.
+scope_names() {
+  local out="" s
+  for s in $1; do
+    case "$s" in
+      "$GMAIL_SCOPE")    out="${out:+$out+}gmail" ;;
+      "$CALENDAR_SCOPE") out="${out:+$out+}calendar" ;;
+      *)                 out="${out:+$out+}${s##*/}" ;;
+    esac
+  done
+  printf '%s' "$out"
 }
 
 # Reduce an address to the mailbox it actually names, so two spellings of the

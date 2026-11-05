@@ -21,6 +21,17 @@ OUT = ROOT / "skills"
 
 SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 REQUIRED = ("slug", "email", "role", "hint")
+BOOLEAN = ("calendar",)
+TRUE_WORDS = ("true", "yes", "on")
+FALSE_WORDS = ("false", "no", "off", "")
+
+GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.modify"
+# Read-only on purpose. The skills and the MCP server expose no calendar
+# writes, and a narrower grant is the whole reason calendar is opt-in.
+CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.readonly"
+
+CALENDAR_TEMPLATE = ROOT / "templates" / "calendar.md.tmpl"
+CALENDAR_HINT = ", or for calendar events, invites, meetings, availability on that account"
 
 
 def parse_manifest(text):
@@ -42,7 +53,26 @@ def parse_manifest(text):
         current[key.strip()] = value.strip()
     if current:
         accounts.append(current)
+    for a in accounts:
+        for key in BOOLEAN:
+            a[key] = a.get(key, "").strip().lower()
     return accounts
+
+
+def wants_calendar(account):
+    return account.get("calendar", "") in TRUE_WORDS
+
+
+def scopes_for(account):
+    """
+    The OAuth scopes this account's store must hold. auth.sh asks for exactly
+    these, verify.sh compares the store against them, and the same list is
+    rendered into the skill so a re-auth by hand requests the right set.
+    """
+    scopes = [GMAIL_SCOPE]
+    if wants_calendar(account):
+        scopes.append(CALENDAR_SCOPE)
+    return scopes
 
 
 def validate(accounts):
@@ -65,14 +95,35 @@ def validate(accounts):
         email = a.get("email", "")
         if email and "@" not in email:
             errors.append(f"account {i}: {email!r} is not an email address")
+        for key in BOOLEAN:
+            value = a.get(key, "")
+            if value not in TRUE_WORDS and value not in FALSE_WORDS:
+                errors.append(
+                    f"account {i}: {key} must be true or false, not {value!r}"
+                )
     return errors
 
 
-def render(template, account):
-    out = template
-    fields = dict(account, skill=f"gmail-{account['slug']}")
+def fill(text, fields):
     for key, value in fields.items():
-        out = out.replace("{{%s}}" % key, value)
+        text = text.replace("{{%s}}" % key, value)
+    return text
+
+
+def render(template, account, calendar_template=""):
+    calendar = wants_calendar(account)
+    fields = dict(
+        account,
+        skill=f"gmail-{account['slug']}",
+        # gws --scopes wants a comma-separated list
+        scopes=",".join(scopes_for(account)),
+        calendar_hint=CALENDAR_HINT if calendar else "",
+    )
+    # The calendar section is a template of its own, filled with the same
+    # fields before it is dropped in, so the main pass never sees a nested
+    # placeholder.
+    fields["calendar_section"] = fill(calendar_template, fields) if calendar else ""
+    out = fill(template, fields)
     leftover = re.findall(r"\{\{(\w+)\}\}", out)
     if leftover:
         sys.exit(f"template has unfilled placeholders: {sorted(set(leftover))}")
@@ -101,6 +152,7 @@ def main():
         sys.exit(3)
 
     template = TEMPLATE.read_text()
+    calendar_template = CALENDAR_TEMPLATE.read_text()
 
     if OUT.exists():
         shutil.rmtree(OUT)
@@ -110,8 +162,11 @@ def main():
         skill = f"gmail-{account['slug']}"
         folder = OUT / skill
         folder.mkdir()
-        (folder / "SKILL.md").write_text(render(template, account))
-        print(f"  {skill:<28} {account['email']}")
+        (folder / "SKILL.md").write_text(
+            render(template, account, calendar_template)
+        )
+        extra = "   gmail + calendar" if wants_calendar(account) else ""
+        print(f"  {skill:<28} {account['email']}{extra}")
 
     print(f"\n{len(accounts)} skills written to {OUT}")
 

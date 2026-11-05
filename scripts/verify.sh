@@ -17,17 +17,21 @@ export GOOGLE_WORKSPACE_CLI_KEYRING_BACKEND=file
 fail=0
 
 
-printf '%-24s %-32s %s\n' SLUG EXPECTED ACTUAL
-printf '%-24s %-32s %s\n' ------------------------ -------------------------------- ------
+printf '%-24s %-32s %-16s %s\n' SLUG EXPECTED SCOPES ACTUAL
+printf '%-24s %-32s %-16s %s\n' ------------------------ -------------------------------- ---------------- ------
+
+row() { printf '%-24s %-32s %-16s %s\n' "$@"; }
 
 seen_emails=""
 
-while IFS=$'\t' read -r slug email; do
+while IFS=$'\t' read -r slug email cal; do
   [[ -z "$slug" ]] && continue
   dir="$ACCOUNTS_DIR/$slug"
+  required="$(required_scopes "$cal")"
+  want="$(scope_names "$required")"
 
   if [[ ! -d "$dir" ]]; then
-    printf '%-24s %-32s %s\n' "$slug" "$email" "NO CONFIG DIR"
+    row "$slug" "$email" "$want" "NO CONFIG DIR"
     fail=1; continue
   fi
 
@@ -36,29 +40,38 @@ while IFS=$'\t' read -r slug email; do
     | jq -r '.emailAddress // empty')"
 
   if [[ -z "$actual" ]]; then
-    printf '%-24s %-32s %s\n' "$slug" "$email" "NOT AUTHORISED"
+    row "$slug" "$email" "$want" "NOT AUTHORISED"
     fail=1; continue
   fi
 
   if [[ "$(canon_email "$actual")" != "$(canon_email "$email")" ]]; then
-    printf '%-24s %-32s %s\n' "$slug" "$email" "$actual  <-- MISMATCH"
+    row "$slug" "$email" "$want" "$actual  <-- MISMATCH"
     fail=1; continue
   fi
 
   canon="$(canon_email "$actual")"
   case " $seen_emails " in
     *" $canon "*)
-      printf '%-24s %-32s %s\n' "$slug" "$email" "$actual  <-- DUPLICATE"
+      row "$slug" "$email" "$want" "$actual  <-- DUPLICATE"
       fail=1; continue ;;
   esac
   seen_emails="$seen_emails $canon"
 
-  if [[ ! -e "$SKILLS_DIR/gmail-$slug" ]]; then
-    printf '%-24s %-32s %s\n' "$slug" "$email" "$actual  (skill not installed)"
+  # The mailbox is right; is the grant wide enough? A store authorised before
+  # calendar was switched on holds the mailbox and still 403s on every calendar
+  # call, which from inside a skill looks like a broken account.
+  missing="$(missing_scopes "$required" "$(granted_scopes "$dir")")"
+  if [[ -n "$missing" ]]; then
+    row "$slug" "$email" "MISSING $(scope_names "$missing")" "$actual  <-- run make auth"
     fail=1; continue
   fi
 
-  printf '%-24s %-32s %s\n' "$slug" "$email" "$actual"
+  if [[ ! -e "$SKILLS_DIR/gmail-$slug" ]]; then
+    row "$slug" "$email" "$want" "$actual  (skill not installed)"
+    fail=1; continue
+  fi
+
+  row "$slug" "$email" "$want" "$actual"
 done < <(parse_accounts "$REPO/accounts.yml")
 
 echo

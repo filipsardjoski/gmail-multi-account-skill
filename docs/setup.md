@@ -184,6 +184,33 @@ to the Cloud project, and nothing here needs it. `--scopes` skips the picker.
 cannot permanently delete. Widening this widens what every skill on that account
 can reach, so add `calendar` or `drive` only if you actually want them.
 
+### Calendar
+
+Per account, in `accounts.yml`:
+
+```yaml
+  - slug: work
+    email: you@example.org
+    role: Work account, Google Workspace
+    hint: colleagues, customers, support, partners
+    calendar: true
+```
+
+Then `make skills && make install && make auth`. That account is asked for
+`gmail.modify` plus `https://www.googleapis.com/auth/calendar.readonly`. The
+consent screen appears again for that account only, listing both. Leave every
+box ticked: a scope you untick is reported as `PARTIAL` and the run does not
+count it as done.
+
+The grant is read-only. The skill's Calendar section and the desktop server's
+`list_events` / `get_event` cannot create, change or delete anything, and a
+`gws calendar +insert` from that store fails with 403 by design.
+
+`make auth` compares the store's grant with the manifest on every run, so
+switching the flag on later is one `make auth`, not a `gws auth logout` and a
+fresh login. Switching it off does not shrink an existing grant; run
+`gws auth logout` on that store and `make auth` again if that matters.
+
 The file keyring backend matters. With the OS keyring, all three accounts share
 one keychain entry and can collide. With `file`, each config dir gets its own
 `.encryption_key` next to its own credentials.
@@ -242,7 +269,8 @@ repo, so a fresh clone starts from `accounts.example.yml`.
 - Credentials encrypted at rest with AES-256-GCM
 - `--dry-run` on every command, so a write can be previewed before it runs
 - Structured exit codes, 2 means auth specifically
-- Calendar, Drive, Docs, Sheets on the same credential store if you widen scope
+- Calendar on the same credential store, read-only, with `calendar: true`;
+  Drive, Docs, Sheets the same way if you widen the scope list yourself
 - `--sanitize` for routing responses through Model Armor to screen for prompt
   injection before they reach the model
 

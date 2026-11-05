@@ -15,7 +15,10 @@ ACCOUNTS_DIR="${GWS_ACCOUNTS_DIR:-$HOME/.gws-accounts}"
 # Explicit scope URLs, not -s/--services. The service picker is interactive
 # and arrives with Cloud Platform pre-selected, so -s gmail grants
 # cloud-platform to anyone who presses enter. --scopes skips the picker.
-SCOPES="${GWS_SCOPES:-https://www.googleapis.com/auth/gmail.modify}"
+#
+# The list is per account: gmail.modify, plus calendar.readonly when the
+# manifest says `calendar: true`. GWS_SCOPES, space-separated, overrides it for
+# every account.
 
 export GOOGLE_WORKSPACE_CLI_KEYRING_BACKEND=file
 
@@ -29,10 +32,11 @@ command -v jq >/dev/null 2>&1 || {
 
 # slug<TAB>email, straight out of the manifest
 
-while IFS=$'\t' read -r -u 3 slug email; do
+while IFS=$'\t' read -r -u 3 slug email cal; do
   [[ -z "$slug" ]] && continue
   dir="$ACCOUNTS_DIR/$slug"
   mkdir -p "$dir"
+  scopes="${GWS_SCOPES:-$(required_scopes "$cal")}"
 
   export GOOGLE_WORKSPACE_CLI_CONFIG_DIR="$dir"
 
@@ -47,11 +51,21 @@ while IFS=$'\t' read -r -u 3 slug email; do
   actual="$(profile_email "$profile")"
   if [[ -n "$actual" ]]; then
     if [[ "$(canon_email "$actual")" == "$(canon_email "$email")" ]]; then
-      echo "ok       $slug -> $actual"
-      continue
+      # Right mailbox. Still re-consent if the grant is narrower than the
+      # manifest now asks for; otherwise a store authorised before
+      # `calendar: true` was set would be skipped here forever and every
+      # calendar call from the skill would 403.
+      missing="$(missing_scopes "$scopes" "$(granted_scopes "$dir")")"
+      if [[ -z "$missing" ]]; then
+        echo "ok       $slug -> $actual ($(scope_names "$scopes"))"
+        continue
+      fi
+      echo "WIDEN    $slug -> $actual is missing $(scope_names "$missing")"
+      echo "         re-authorising with the full list"
+    else
+      echo "MISMATCH $slug holds $actual but should hold $email"
+      echo "         re-authorising"
     fi
-    echo "MISMATCH $slug holds $actual but should hold $email"
-    echo "         re-authorising"
   fi
 
   if [[ ! -f "$dir/client_secret.json" ]]; then
@@ -64,7 +78,8 @@ while IFS=$'\t' read -r -u 3 slug email; do
   echo "================================================================"
   echo "  Sign in as:  $email"
   echo "  Config dir:  $dir"
-  echo "  Scopes:      $SCOPES"
+  echo "  Scopes:      $(scope_names "$scopes")"
+  for s in $scopes; do echo "               $s"; done
   echo "================================================================"
   read -r -p "Press enter to open the browser, or s to skip: " answer
   if [[ "$answer" == "s" ]]; then
@@ -73,7 +88,8 @@ while IFS=$'\t' read -r -u 3 slug email; do
     continue
   fi
 
-  gws auth login --scopes "$SCOPES"
+  # gws takes the list comma-separated.
+  gws auth login --scopes "${scopes// /,}"
 
   profile="$(gws gmail users getProfile --params '{"userId":"me"}' 2>&1 || true)"
 
@@ -103,7 +119,17 @@ while IFS=$'\t' read -r -u 3 slug email; do
     find "$dir" -mindepth 1 ! -name client_secret.json -delete
     exit 1
   fi
-  echo "ok       $slug -> $actual"
+  missing="$(missing_scopes "$scopes" "$(granted_scopes "$dir")")"
+  if [[ -n "$missing" ]]; then
+    # Consent went through for the right mailbox but the token does not
+    # carry everything asked for. Google lets a user untick a scope on the
+    # consent screen, so this is a real outcome, not a bug to hide.
+    echo "PARTIAL  $slug -> $actual, but $(scope_names "$missing") was not granted." >&2
+    echo "         Run make auth again and leave every box ticked."           >&2
+    blocked=$((blocked + 1))
+    continue
+  fi
+  echo "ok       $slug -> $actual ($(scope_names "$scopes"))"
 done 3< <(parse_accounts "$REPO/accounts.yml")
 
 echo

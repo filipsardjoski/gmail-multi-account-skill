@@ -67,6 +67,102 @@ make auth       # authorise each account, one at a time
 make verify     # confirm each store holds the mailbox it claims
 ```
 
+## Claude Desktop
+
+The steps above cover Claude Code, which loads skills from `~/.claude/skills`.
+The desktop app has no skills directory, so the same mailboxes reach it as MCP
+servers instead, one process per account:
+
+```bash
+make desktop      # register one server per account
+make check-mcp    # confirm each answers, with the env the app will use
+```
+
+Then quit Claude Desktop with `Cmd-Q` and reopen it. Isolation works the same
+way, one config dir per process rather than per skill, and tools are namespaced
+by slug (`personal_search_mail`, `work_search_mail`) so the account is still
+never an argument. Read and draft only, no send tool. See
+[docs/desktop.md](docs/desktop.md).
+
+Each account exposes the same tools, and each description states what it
+returns:
+
+| tool | returns |
+| --- | --- |
+| `<slug>_whoami` | the pinned mailbox, its message and thread counts, the store path |
+| `<slug>_search_mail` | per hit: id, date, sender, subject, and `attach: yes/no` (Gmail's paperclip) |
+| `<slug>_read_message` | headers, the body as readable text, and an Attachments section with each file's filename, mime type, size and attachment id |
+| `<slug>_read_thread` | the same per message, in order, up to 20 messages |
+| `<slug>_get_attachment` | the saved file's absolute path, name, mime type and size, plus the extracted text for PDFs and for text, CSV, TSV, ICS, JSON, XML and HTML |
+| `<slug>_list_drafts` | a draft id and message id per unsent draft |
+| `<slug>_draft_new`, `<slug>_draft_reply` | the new draft's id and the address it is from; nothing is ever sent |
+| `<slug>_list_events`, `<slug>_get_event` | calendar events, read-only, only when the manifest sets `calendar: true` |
+
+Two things about bodies and attachments are worth knowing, because they are
+where mail of this kind is most awkward:
+
+- **HTML-only mail is stripped to text.** `read_message` prefers the sender's
+  `text/plain` part and, when there is none, converts the HTML to text with
+  link URLs kept. Airline confirmations are the reason: one in the test mailbox
+  is 202,000 characters of CSS and nested tables around about 1,700 characters
+  of flight detail, and the alternative on offer was a 300-character snippet
+  that left the details out. Bodies are capped at 30,000 characters,
+  attachment text at 20,000, and both say so when they truncate.
+- **Inline images are not listed as attachments.** The parts that carry a
+  logo, spacer or banner have real filenames and real attachment ids, so a
+  filename test keeps every one of them; what marks them is the `Content-ID`
+  the HTML draws with `<img src="cid:...">`. They are counted in the output
+  rather than hidden, so "no attachments" and "eight logos were left out" read
+  differently.
+
+### Drafting as the right address
+
+A mailbox is not one address. A Workspace account can answer for several
+domains at once — a personal address and a shared `contact@` on each, plus
+whatever long-form aliases have accumulated — and before this, every draft went
+out as whichever address Gmail had marked default, with nothing in the result
+saying so. A reply to a sponsor who wrote to the conference domain was signed
+by the main one, silently.
+
+So `whoami` now lists the addresses the mailbox may draft as, and both draft
+tools take a `from`:
+
+- Validated against `settings.sendAs`, which is the authority on what Google
+  will accept, and the source of the display name each address should present
+  (`"Events" <contact@events.test>`). An unverified alias is not offered,
+  because a draft from one cannot be sent. Rejection lists the valid addresses.
+- A bare domain or name resolves when it names exactly one address, so `from:
+  "events"` is ambiguous and says which two it means rather than guessing.
+- `draft_reply` defaults to the address the message was **addressed** to, so a
+  thread a sponsor sent to `contact@events.test` is answered by that address.
+  `To` and `Cc` are consulted before `Delivered-To`, and that order matters:
+  group and alias addresses all forward into the one mailbox, so `Delivered-To`
+  is the underlying account on every message and trusting it reproduces exactly
+  the wrong-identity bug this fixes.
+- The result always names the address used and why, so a wrong guess is visible
+  rather than silent.
+
+`From` is built by [bin/gws-draft](bin/gws-draft), which encodes only the
+display-name phrase per RFC 2047 and strips CR and LF from both parts: a
+newline in a header value splices arbitrary headers into the message, and a
+`Bcc:` hidden in a display name would add a recipient that never appeared in
+the text you reviewed.
+
+This is still draft-only. There is no send tool.
+
+`get_attachment` adds no scope. `users.messages.attachments.get` is a read
+call, already covered by the grant these stores hold, and there is still no
+tool that sends, deletes or modifies mail. It is the one tool that writes to
+disk, under `~/Downloads/mail-attachments/<account>/<message_id>/` by default,
+and it sanitises the sender-supplied filename and never overwrites an existing
+file.
+
+PDF text extraction is implemented in [bin/mailparts.py](bin/mailparts.py),
+stdlib only, for the reason the rest of this repo has no dependencies: a venv
+that a GUI-launched child process has to find on `PATH` is a worse problem than
+two hundred lines of Flate, object streams and ToUnicode CMaps. Scanned PDFs
+have no text layer and are reported as such rather than as empty.
+
 Before `make auth` you need a Google Cloud project with an OAuth client, and,
 if you are setting up more than one mailbox, an IAM grant so the other accounts
 may use that project. Both are in [docs/setup.md](docs/setup.md), along with
@@ -79,7 +175,7 @@ why.
 Edit `accounts.yml`, then:
 
 ```bash
-make skills && make install && make auth
+make skills && make install && make auth && make desktop
 ```
 
 `skills/` is generated. Do not hand-edit it, `make skills` overwrites it. Change
@@ -89,17 +185,37 @@ Slugs allow lowercase letters, digits and single hyphens only. The generator
 rejects anything else, because Claude's skill loader rejects dots and
 underscores in skill names.
 
+## Calendar
+
+Off by default. Set `calendar: true` on an account in `accounts.yml` and that
+account's store is authorised for `calendar.readonly` as well, its skill gains
+a read-only Calendar section (`+agenda`, `events list`, `events get`), and its
+desktop MCP server gains `list_events` and `get_event`. Nothing can create or
+change an event; the scope does not allow it.
+
+`make auth` widens an existing store rather than skipping it: a store that
+holds the right mailbox but a narrower grant than the manifest asks for is
+re-consented with the full list, and the others are left alone. `make verify`
+shows the grant per account and fails on one that is short.
+
+Calendar reaches everything on that account, not just the skill, which is why
+it is per account and opt-in.
+
 ## Layout
 
 ```
 accounts.example.yml       committed template, copy it to accounts.yml
 accounts.yml               your mailboxes, one entry each. Gitignored.
 templates/skill.md.tmpl    the skill body, shared by all accounts
+templates/calendar.md.tmpl the Calendar section, added for accounts with calendar: true
 scripts/gen-skills.py      renders skills/ from the two above
 scripts/install.sh         symlinks skills, installs gws-draft
 scripts/auth.sh            guided per-account OAuth with verification
 scripts/verify.sh          checks every store against its claimed mailbox
+scripts/gen-desktop.py     registers one MCP server per account with Claude Desktop
+scripts/check-mcp.py       drives each server the way the desktop app will
 bin/gws-draft              saves drafts, since gws has send but no draft
+bin/gmail-mcp              one account over MCP stdio, for the desktop app
 skills/                    generated, gitignored. Rebuild with `make skills`.
 alternatives/python-cli/   standalone Python implementation, no gws needed
 docs/                      setup, security, and why not the other options

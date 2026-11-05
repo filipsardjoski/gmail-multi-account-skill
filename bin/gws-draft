@@ -11,6 +11,13 @@
 #
 #   gws-draft --to a@b.com --subject "Hi" --body-file /tmp/body.txt
 #   gws-draft --reply-to MESSAGE_ID --body-file /tmp/body.txt
+#   gws-draft --from contact@events.test --from-name Events --to a@b.com ...
+#
+# --from sets the identity the draft is written as. Without it Gmail stamps the
+# account's default send-as, which for a mailbox serving several domains is the
+# wrong address more often than the right one. This helper does NOT check that
+# the address is one the account may use; the caller does, against
+# settings.sendAs, because that list is also where the display name comes from.
 
 set -euo pipefail
 
@@ -35,7 +42,34 @@ encode_subject() {
   fi
 }
 
+# Build a From header from an address and an optional display name. Only the
+# display-name phrase may be RFC 2047 encoded, never the whole "Name <addr>",
+# which is why this cannot reuse encode_subject on the finished header. A bare
+# address is emitted bare, since "" <a@b.com> is uglier than a@b.com and means
+# the same thing.
+#
+# Quotes and backslashes are dropped from the name rather than escaped: the name
+# arrives from the sendAs list, a quote in it is far likelier to be a mistake
+# than intent, and an unbalanced one would terminate the quoted-string early and
+# push the rest of the name into the address.
+format_from() {
+  local addr="$1" name="$2"
+  addr="$(strip_crlf "$addr")"
+  name="$(strip_crlf "$name" | tr -d '"\\')"
+  if [[ -z "$name" ]]; then
+    printf '%s' "$addr"
+  elif printf '%s' "$name" | LC_ALL=C grep -q '[^ -~]'; then
+    printf '=?UTF-8?B?%s?= <%s>' "$(printf '%s' "$name" | base64 | tr -d '\n')" "$addr"
+  else
+    printf '"%s" <%s>' "$name" "$addr"
+  fi
+}
+
+# FROM_ADDR, not FROM: the reply branch below already uses FROM for the sender
+# of the message being answered, and overloading it would make every reply go
+# out addressed to itself.
 TO=""; SUBJECT=""; BODY=""; BODY_FILE=""; CC=""; REPLY_TO=""
+FROM_ADDR=""; FROM_NAME=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -45,6 +79,8 @@ while [[ $# -gt 0 ]]; do
     --body-file)  BODY_FILE="$2"; shift 2 ;;
     --cc)         CC="$2"; shift 2 ;;
     --reply-to)   REPLY_TO="$2"; shift 2 ;;
+    --from)       FROM_ADDR="$2"; shift 2 ;;
+    --from-name)  FROM_NAME="$2"; shift 2 ;;
     *) echo "unknown flag: $1" >&2; exit 3 ;;
   esac
 done
@@ -94,8 +130,12 @@ CC_HEADER=""
 [[ -n "$CC" ]] && CC_HEADER="Cc: $CC
 "
 
-RAW="$(printf 'To: %s\n%s%sSubject: %s\nContent-Type: text/plain; charset="UTF-8"\nMIME-Version: 1.0\n\n%s' \
-  "$TO" "$CC_HEADER" "$EXTRA_HEADERS" "$SUBJECT" "$BODY" \
+FROM_HEADER=""
+[[ -n "$FROM_ADDR" ]] && FROM_HEADER="From: $(format_from "$FROM_ADDR" "$FROM_NAME")
+"
+
+RAW="$(printf '%sTo: %s\n%s%sSubject: %s\nContent-Type: text/plain; charset="UTF-8"\nMIME-Version: 1.0\n\n%s' \
+  "$FROM_HEADER" "$TO" "$CC_HEADER" "$EXTRA_HEADERS" "$SUBJECT" "$BODY" \
   | base64 | tr -d '\n' | tr '+/' '-_')"
 
 gws gmail users drafts create \
