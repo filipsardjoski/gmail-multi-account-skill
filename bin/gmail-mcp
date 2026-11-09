@@ -24,6 +24,13 @@ Environment, all set by the generated claude_desktop_config.json entry:
     GWS_BIN                           absolute path to gws
     GWS_CALENDAR                      "1" to also expose read-only calendar
                                       tools; set when accounts.yml says so
+    GWS_SIBLING_ACCOUNTS              "slug=email ..." for the other mailboxes
+                                      this repo manages. Their addresses are
+                                      refused as a draft identity, because a
+                                      verified send-as alias between two of
+                                      your own mailboxes would otherwise let
+                                      this account write mail as another one.
+                                      No store path or credential is passed.
     PATH                              must reach gws and jq, for gws-draft
 
 Protocol on stdout, nothing else. Diagnostics go to stderr, where Claude
@@ -45,9 +52,9 @@ GWS_TIMEOUT = 60          # seconds, per gws call
 THREAD_MESSAGE_CAP = 20   # a long thread should not blow up the context
 
 # Caps on what one call may return. These are the difference between a tool an
-# agent can use and one that floods its context: the Etihad booking
-# confirmations in this mailbox are 200,000 characters of CSS and table markup
-# around 2,000 characters of flight detail.
+# agent can use and one that floods its context: an airline booking
+# confirmation runs to 200,000 characters of CSS and table markup around about
+# 2,000 characters of flight detail.
 BODY_CAP = 30_000          # read_message, one message
 THREAD_BODY_CAP = 8_000    # read_thread, per message, times 20 messages
 ATTACHMENT_TEXT_CAP = 20_000
@@ -65,6 +72,13 @@ DRAFT_HELPER = os.environ.get(
     "GWS_DRAFT_HELPER", os.path.expanduser("~/.gws-accounts/bin/gws-draft")
 )
 CALENDAR = os.environ.get("GWS_CALENDAR", "").strip() == "1"
+# "slug=email slug=email", the other mailboxes this repo manages. Parsed into
+# SIBLINGS below, once canon_email exists to normalise it.
+SIBLING_SPEC = os.environ.get("GWS_SIBLING_ACCOUNTS", "").strip()
+# Absent key, not merely empty: the generator always writes it now, so a
+# missing one means the desktop config was written before this guard existed
+# and the guard is inert. Empty is legitimate for a single-account setup.
+SIBLINGS_UNKNOWN = "GWS_SIBLING_ACCOUNTS" not in os.environ
 EVENT_CAP = 50
 
 # Refuse to start unpinned. Without a config dir gws falls back to its own
@@ -111,6 +125,15 @@ def canon_email(address):
         local = local.split("+", 1)[0].replace(".", "")
         domain = "gmail.com"
     return f"{local}@{domain}"
+
+
+# Sibling address -> the slug of the account that owns it, compared in
+# canonical form so a dotted spelling of the same Gmail mailbox still matches.
+SIBLINGS = {}
+for _pair in SIBLING_SPEC.split():
+    _slug, _, _address = _pair.partition("=")
+    if _slug and _address:
+        SIBLINGS[canon_email(_address)] = _slug
 
 
 class GwsError(Exception):
@@ -271,6 +294,13 @@ def t_whoami(_args):
             lines.append("")
             lines.append("Can draft as any of these (pass one as from):")
             lines += rows
+        for address, owner in excluded_identities():
+            lines.append("")
+            lines.append(
+                f"not offered: {address} is a verified alias here, but it is "
+                f"the {owner} account's own address. Draft it with the "
+                f"{owner}_ tools."
+            )
     return "\n".join(lines)
 
 
@@ -663,6 +693,13 @@ def t_list_drafts(_args):
 # and reported.
 
 _identities = None  # None = not fetched yet
+_excluded = None    # sibling addresses this mailbox is verified for, refused
+
+
+def excluded_identities():
+    """Sibling addresses Google would allow but this server will not use."""
+    identities()
+    return _excluded or []
 
 
 def identities():
@@ -679,13 +716,14 @@ def identities():
     Needs no new scope. sendAs.list is covered by the gmail.modify grant these
     stores already hold.
     """
-    global _identities
+    global _identities, _excluded
     if _identities is not None:
         return _identities
 
     data = gws("gmail", "users", "settings", "sendAs", "list",
                "--params", '{"userId":"me"}')
     found = []
+    excluded = []
     for entry in data.get("sendAs") or []:
         address = (entry.get("sendAsEmail") or "").strip()
         if not address:
@@ -699,12 +737,21 @@ def identities():
         )
         if not verified:
             continue
+        # A sibling mailbox added here as a verified alias. Dropped rather
+        # than listed, so it cannot be offered by whoami, resolved from a
+        # from argument, or chosen as a reply's default identity. Remembered,
+        # because silently omitting an address Google says is usable would be
+        # its own kind of confusing.
+        owner = SIBLINGS.get(canon_email(address))
+        if owner:
+            excluded.append((address, owner))
+            continue
         found.append((
             address,
             (entry.get("displayName") or "").strip(),
             bool(entry.get("isDefault")),
         ))
-    _identities = found
+    _identities, _excluded = found, excluded
     return found
 
 
@@ -735,6 +782,24 @@ def resolve_identity(requested):
     wanted = (requested or "").strip()
     if not wanted:
         return None, None
+
+    # Checked before the available list, so the answer does not depend on
+    # whether Google happens to have this sibling as an alias on this mailbox.
+    owner = SIBLINGS.get(canon_email(wanted))
+    if owner:
+        raise GwsError(
+            f"Refusing to draft as {wanted}. That address belongs to the "
+            f"{owner} account, which this repo keeps separate.\n\n"
+            f"Gmail may well allow it: people add their own other mailboxes "
+            f"as verified send-as aliases, and when they do, this account's "
+            f"credentials are authorised to write mail under that address. "
+            f"That is the reason for the refusal rather than an argument "
+            f"against it. One account authoring mail as another undoes the "
+            f"separation these per-account servers exist to provide, and it "
+            f"would do so invisibly, since the draft would look like it came "
+            f"from the other mailbox.\n\n"
+            f"Use the {owner}_ tools to draft from that account."
+        )
 
     available = identities()
     if not available:
@@ -1356,6 +1421,15 @@ def handle_tools_call(req_id, params):
 
 def main():
     log(f"serving {EMAIL} from {CONFIG_DIR}" + (", with calendar" if CALENDAR else ""))
+    if SIBLINGS_UNKNOWN:
+        log(
+            "no GWS_SIBLING_ACCOUNTS in the environment, so this server does "
+            "not know which addresses belong to your other accounts and will "
+            "not refuse them as a draft identity. Run 'make desktop' and "
+            "restart Claude Desktop to close that gap."
+        )
+    elif SIBLINGS:
+        log(f"will refuse {len(SIBLINGS)} sibling address(es) as a draft identity")
 
     for line in sys.stdin:
         line = line.strip()

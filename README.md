@@ -142,6 +142,27 @@ tools take a `from`:
 - The result always names the address used and why, so a wrong guess is visible
   rather than silent.
 
+One address a mailbox is verified for is still refused: another mailbox managed
+by this same repo. Gmail lets an account add any address it can prove it
+controls as a verified send-as alias, and people do that between their own
+accounts, so one account's credentials end up authorised to write mail under
+another's address. Credential isolation does not stop it — that boundary is
+about which store a process can read, and this is a different one — and it only
+became reachable when drafting gained `from`.
+
+So `gen-desktop.py` passes each server the other accounts' addresses as
+`GWS_SIBLING_ACCOUNTS`, and the server drops them: not listed by `whoami`, not
+resolvable from `from`, and never chosen as a reply's default. `whoami` says
+which address it withheld and which account owns it, rather than omitting it
+silently, and the refusal points at the tools that can legitimately draft it.
+Matching is canonical, so a dotted respelling of the same Gmail mailbox is
+refused too.
+
+This is the one thing a server learns about any account but its own, and it is
+a deliberate trade: knowing the sibling addresses is what lets it decline to
+impersonate them. No store path and no credential is passed, and the generated
+desktop config already names every mailbox in its own entry.
+
 `From` is built by [bin/gws-draft](bin/gws-draft), which encodes only the
 display-name phrase per RFC 2047 and strips CR and LF from both parts: a
 newline in a header value splices arbitrary headers into the message, and a

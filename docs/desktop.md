@@ -67,6 +67,12 @@ addresses all forward into one mailbox, so `Delivered-To` names the account
 rather than the address the sender used. The result always says which address
 was used.
 
+The exception is an address belonging to another account this repo manages.
+Those arrive in `GWS_SIBLING_ACCOUNTS` and are refused as a draft identity even
+when Gmail has them as a verified alias here, because a send-as alias between
+two of your own mailboxes would otherwise let one account write mail as the
+other, invisibly. `whoami` names what it withheld and which account owns it.
+
 `read_message` prefers the sender's `text/plain` part and strips HTML to text
 when there is none, keeping link URLs, because HTML-only confirmations run to
 200,000 characters of markup around a page of detail. Bodies cap at 30,000

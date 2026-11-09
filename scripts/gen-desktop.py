@@ -105,6 +105,34 @@ def entries(accounts):
         # a store without the scope is never asked for events.
         if gen.wants_calendar(account):
             env["GWS_CALENDAR"] = "1"
+
+        # The other mailboxes this repo manages, so this server can refuse to
+        # draft as one of them.
+        #
+        # Gmail lets an account add any address it can prove it controls as a
+        # verified send-as alias, and people do exactly that between their own
+        # mailboxes. The result is that one account's credentials are
+        # authorised to author mail as another's address, which the per-account
+        # isolation here was never designed to stop: that isolation is about
+        # credentials, and this is a different boundary. It only became
+        # reachable when drafting gained a from parameter, so the refusal
+        # belongs with it.
+        #
+        # This is the one thing a server learns about accounts other than its
+        # own, and it is a deliberate trade: knowing the sibling addresses is
+        # what lets it decline to impersonate them. It learns no store path and
+        # no credential, and the generated config file already names every
+        # mailbox in its own entry, so nothing here is new to anyone who can
+        # read that file.
+        siblings = " ".join(
+            f"{other['slug']}={other['email']}"
+            for other in accounts
+            if other["slug"] != slug
+        )
+        # Always written, empty included. An absent key then means the config
+        # predates this guard, which the server can say out loud instead of
+        # starting up with the guard quietly doing nothing.
+        env["GWS_SIBLING_ACCOUNTS"] = siblings
         out[f"gmail-{slug}"] = {
             "command": sys.executable,
             "args": [str(SERVER)],
