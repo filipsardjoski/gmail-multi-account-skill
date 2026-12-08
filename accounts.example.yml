@@ -15,9 +15,10 @@
 #        `make verify` checks the credential store against, so it must be exact.
 # role   short parenthetical shown in the skill description
 # hint   comma-separated subject matter that should route to this account
-# calendar  optional, true to also read this account's Google Calendar. Adds
-#        the calendar.readonly scope to the store, a Calendar section to the
-#        skill, and list_events/get_event to the desktop MCP server. Widening
+# calendar  optional, true to also use this account's Google Calendar. Adds
+#        the calendar.readonly and calendar.events scopes to the store, a
+#        Calendar section to the skill, and list/get/create/update/delete
+#        event tools to the desktop MCP server. Widening
 #        applies to everything on that account, so it is off unless you say so.
 #        After changing it, rerun `make skills && make install && make auth`.
 

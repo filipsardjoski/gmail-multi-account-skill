@@ -197,14 +197,20 @@ Per account, in `accounts.yml`:
 ```
 
 Then `make skills && make install && make auth`. That account is asked for
-`gmail.modify` plus `https://www.googleapis.com/auth/calendar.readonly`. The
-consent screen appears again for that account only, listing both. Leave every
+`gmail.modify` plus `https://www.googleapis.com/auth/calendar.readonly` and
+`https://www.googleapis.com/auth/calendar.events`. The consent screen appears
+again for that account only, listing all three. Leave every
 box ticked: a scope you untick is reported as `PARTIAL` and the run does not
 count it as done.
 
-The grant is read-only. The skill's Calendar section and the desktop server's
-`list_events` / `get_event` cannot create, change or delete anything, and a
-`gws calendar +insert` from that store fails with 403 by design.
+The grant reads everything and writes events: create, patch and delete.
+It cannot share a calendar, change its access list or delete it, which would
+need the full `calendar` scope. Writes default to `sendUpdates: none`, so no
+invitation mail goes out unless asked for.
+
+The Google Calendar API must be enabled on the Cloud project that owns your
+OAuth client, or every calendar call fails with "API not enabled":
+https://console.cloud.google.com/apis/library/calendar-json.googleapis.com
 
 `make auth` compares the store's grant with the manifest on every run, so
 switching the flag on later is one `make auth`, not a `gws auth logout` and a
@@ -269,7 +275,7 @@ repo, so a fresh clone starts from `accounts.example.yml`.
 - Credentials encrypted at rest with AES-256-GCM
 - `--dry-run` on every command, so a write can be previewed before it runs
 - Structured exit codes, 2 means auth specifically
-- Calendar on the same credential store, read-only, with `calendar: true`;
+- Calendar on the same credential store, read plus event writes, with `calendar: true`;
   Drive, Docs, Sheets the same way if you widen the scope list yourself
 - `--sanitize` for routing responses through Model Armor to screen for prompt
   injection before they reach the model

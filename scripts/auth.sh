@@ -16,8 +16,8 @@ ACCOUNTS_DIR="${GWS_ACCOUNTS_DIR:-$HOME/.gws-accounts}"
 # and arrives with Cloud Platform pre-selected, so -s gmail grants
 # cloud-platform to anyone who presses enter. --scopes skips the picker.
 #
-# The list is per account: gmail.modify, plus calendar.readonly when the
-# manifest says `calendar: true`. GWS_SCOPES, space-separated, overrides it for
+# The list is per account: gmail.modify, plus calendar.readonly and
+# calendar.events when the manifest says `calendar: true`. GWS_SCOPES, space-separated, overrides it for
 # every account.
 
 export GOOGLE_WORKSPACE_CLI_KEYRING_BACKEND=file

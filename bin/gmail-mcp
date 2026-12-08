@@ -22,8 +22,9 @@ Environment, all set by the generated claude_desktop_config.json entry:
     GWS_ACCOUNT_SLUG                  tool-name prefix, required
     GWS_DRAFT_HELPER                  path to gws-draft
     GWS_BIN                           absolute path to gws
-    GWS_CALENDAR                      "1" to also expose read-only calendar
-                                      tools; set when accounts.yml says so
+    GWS_CALENDAR                      "1" to also expose calendar tools (read
+                                      and event writes); set when accounts.yml
+                                      says so
     GWS_SIBLING_ACCOUNTS              "slug=email ..." for the other mailboxes
                                       this repo manages. Their addresses are
                                       refused as a draft identity, because a
@@ -1069,6 +1070,174 @@ def t_get_event(args):
     return untrusted("\n".join(parts))
 
 
+# --------------------------------------------------------------------------
+# Calendar writes
+# --------------------------------------------------------------------------
+#
+# calendar.events, not the full calendar scope: events can be created, changed
+# and deleted, but no calendar can be shared, re-permissioned or removed from
+# here. sendUpdates defaults to "none" on every write, so adding an attendee
+# puts the event on the calendar without emailing anyone; invitations go out
+# only when the caller asks for them explicitly.
+
+SEND_UPDATES = ("none", "all", "externalOnly")
+_tz_cache = {}
+
+
+def _calendar_tz(calendar_id):
+    if calendar_id not in _tz_cache:
+        try:
+            cal = gws("calendar", "calendars", "get",
+                      "--params", json.dumps({"calendarId": calendar_id}))
+            _tz_cache[calendar_id] = (cal.get("timeZone") or "UTC").strip()
+        except GwsError:
+            _tz_cache[calendar_id] = "UTC"
+    return _tz_cache[calendar_id]
+
+
+def _has_offset(value):
+    tail = value[10:]
+    return tail.endswith("Z") or "+" in tail or "-" in tail
+
+
+def _when(value, calendar_id, time_zone):
+    """A start or end string as the API's EventDateTime."""
+    import datetime as dt
+
+    value = value.strip()
+    if len(value) == 10:
+        dt.date.fromisoformat(value)  # raises on a malformed date
+        return {"date": value}
+    if _has_offset(value):
+        return {"dateTime": value}
+    dt.datetime.fromisoformat(value)
+    return {"dateTime": value, "timeZone": time_zone or _calendar_tz(calendar_id)}
+
+
+def _send_updates(args):
+    value = (args.get("send_updates") or "none").strip()
+    if value not in SEND_UPDATES:
+        raise GwsError(f"send_updates must be one of {', '.join(SEND_UPDATES)}")
+    return value
+
+
+def _attendees(spec):
+    return [{"email": a.strip()} for a in spec.replace(";", ",").split(",") if a.strip()]
+
+
+def _event_body(args, calendar_id, partial):
+    import datetime as dt
+
+    body = {}
+    tz = (args.get("time_zone") or "").strip()
+    for key in ("summary", "location", "description"):
+        if args.get(key) is not None:
+            body[key] = args[key]
+    start = (args.get("start") or "").strip()
+    end = (args.get("end") or "").strip()
+    if start:
+        body["start"] = _when(start, calendar_id, tz)
+    if end:
+        body["end"] = _when(end, calendar_id, tz)
+    elif start and not partial:
+        # An all-day event's end is exclusive, so a one-day event ends the
+        # next day. A timed event without an end gets an hour.
+        if "date" in body["start"]:
+            nxt = dt.date.fromisoformat(start) + dt.timedelta(days=1)
+            body["end"] = {"date": nxt.isoformat()}
+        else:
+            stamp = dt.datetime.fromisoformat(start.replace("Z", "+00:00"))
+            later = (stamp + dt.timedelta(hours=1)).isoformat()
+            body["end"] = dict(body["start"], dateTime=later)
+    if args.get("attendees") is not None:
+        body["attendees"] = _attendees(args["attendees"])
+    if args.get("reminder_minutes") is not None:
+        minutes = [int(m) for m in str(args["reminder_minutes"]).split(",") if m.strip()]
+        body["reminders"] = {
+            "useDefault": False,
+            "overrides": [{"method": "popup", "minutes": m} for m in minutes],
+        }
+    return body
+
+
+def _written(verb, e, calendar_id, send_updates):
+    lines = [f"{verb} on {EMAIL} ({calendar_id})", "", _event_line(e)]
+    if e.get("htmlLink"):
+        lines.append(f"link:     {e['htmlLink']}")
+    if e.get("attendees"):
+        lines.append(
+            "invitations: " + ("not sent" if send_updates == "none" else f"sent ({send_updates})")
+        )
+    return "\n".join(lines)
+
+
+def t_create_event(args):
+    summary = (args.get("summary") or "").strip()
+    if not summary or not (args.get("start") or "").strip():
+        return "summary and start are required."
+    calendar_id = (args.get("calendar_id") or "primary").strip()
+    send_updates = _send_updates(args)
+    body = _event_body(args, calendar_id, partial=False)
+    e = gws(
+        "calendar", "events", "insert",
+        "--params", json.dumps({"calendarId": calendar_id, "sendUpdates": send_updates}),
+        "--json", json.dumps(body),
+    )
+    return _written("Created", e, calendar_id, send_updates)
+
+
+def t_update_event(args):
+    event_id = (args.get("event_id") or "").strip()
+    if not event_id:
+        return "event_id is required."
+    calendar_id = (args.get("calendar_id") or "primary").strip()
+    send_updates = _send_updates(args)
+    body = _event_body(args, calendar_id, partial=True)
+    if not body:
+        return "Nothing to change: pass at least one field to update."
+    e = gws(
+        "calendar", "events", "patch",
+        "--params", json.dumps({
+            "calendarId": calendar_id, "eventId": event_id, "sendUpdates": send_updates,
+        }),
+        "--json", json.dumps(body),
+    )
+    return _written("Updated", e, calendar_id, send_updates)
+
+
+def t_delete_event(args):
+    event_id = (args.get("event_id") or "").strip()
+    if not event_id:
+        return "event_id is required."
+    calendar_id = (args.get("calendar_id") or "primary").strip()
+    send_updates = _send_updates(args)
+    # Read it first, so the reply names what was removed rather than an id.
+    e = gws(
+        "calendar", "events", "get",
+        "--params", json.dumps({"calendarId": calendar_id, "eventId": event_id}),
+    )
+    # events.delete returns an empty body, so run() rather than gws().
+    run([GWS_BIN, "calendar", "events", "delete", "--params", json.dumps({
+        "calendarId": calendar_id, "eventId": event_id, "sendUpdates": send_updates,
+    })])
+    return f"Deleted from {EMAIL} ({calendar_id}); it goes to the calendar's trash for 30 days.\n\n" + _event_line(e)
+
+
+def t_list_calendars(args):
+    data = gws("calendar", "calendarList", "list")
+    items = data.get("items") or []
+    if not items:
+        return f"No calendars visible to {EMAIL}."
+    lines = [f"{len(items)} calendar(s) on {EMAIL}", ""]
+    for c in items:
+        lines.append(
+            f"{c.get('summary') or '(no name)'}{'  [primary]' if c.get('primary') else ''}\n"
+            f"  id:   {c.get('id')}\n"
+            f"  zone: {c.get('timeZone', '?')}   role: {c.get('accessRole', '?')}"
+        )
+    return untrusted("\n".join(lines))
+
+
 # Every description names the mailbox, because in the desktop app the tool
 # description is the only place the account appears at the moment of the call.
 # There is no skill body in context saying which inbox this is.
@@ -1287,9 +1456,11 @@ TOOLS = [
     },
 ]
 
-# Calendar is read-only and only present when the manifest asked for it. The
-# store then holds calendar.readonly and nothing more, so there is no create or
-# update tool to match, in the same spirit as no send tool below.
+# Calendar is present only when the manifest asked for it. The store then holds
+# calendar.readonly and calendar.events: events can be read and written, but no
+# calendar can be shared or deleted. Writes never email attendees unless the
+# caller sets send_updates, so an injected instruction can at worst put an
+# event on the user's own calendar, not send an invitation in their name.
 if CALENDAR:
     TOOLS += [
         {
@@ -1300,7 +1471,7 @@ if CALENDAR:
                 f"emails, and a Meet link or location. Use days_back to "
                 f"include the past (e.g. to find the meeting a note came "
                 f"from) and query to match a name, title or attendee. "
-                f"Read-only. Reaches only {EMAIL}'s calendars."
+                f"Reaches only {EMAIL}'s calendars."
             ),
             "schema": {
                 "type": "object",
@@ -1330,6 +1501,90 @@ if CALENDAR:
                 "required": ["event_id"],
             },
             "fn": t_get_event,
+        },
+        {
+            "name": "create_event",
+            "description": (
+                f"Create an event on {EMAIL}'s calendar. Times are local to the "
+                f"calendar unless they carry an offset: '2026-12-03T13:00:00' "
+                f"is 13:00 in the calendar's own zone, '2026-12-03' makes an "
+                f"all-day event. Attendees are added without emailing anyone "
+                f"unless send_updates is 'all' or 'externalOnly'; confirm with "
+                f"the user before sending invitations. Returns the event id and "
+                f"link."
+            ),
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "summary": {"type": "string", "description": "Title"},
+                    "start": {"type": "string", "description": "YYYY-MM-DDTHH:MM:SS, optionally with an offset, or YYYY-MM-DD for all day"},
+                    "end": {"type": "string", "description": "Same form as start. All-day ends are exclusive. Default: one hour after start, or the next day for all day"},
+                    "location": {"type": "string"},
+                    "description": {"type": "string", "description": "Notes, plain text"},
+                    "attendees": {"type": "string", "description": "Comma-separated emails"},
+                    "time_zone": {"type": "string", "description": "IANA zone for times without an offset. Default: the calendar's zone"},
+                    "reminder_minutes": {"type": "string", "description": "Comma-separated popup reminders in minutes, e.g. '30,10'. Omit for the calendar's defaults"},
+                    "send_updates": {"type": "string", "enum": list(SEND_UPDATES), "description": "Who gets an email. Default none"},
+                    "calendar_id": {"type": "string", "description": "Calendar id, default primary; list_calendars shows the others"},
+                },
+                "required": ["summary", "start"],
+            },
+            "fn": t_create_event,
+        },
+        {
+            "name": "update_event",
+            "description": (
+                f"Change an existing event on {EMAIL}. Only the fields passed "
+                f"change; the rest stay. Passing attendees replaces the whole "
+                f"list. No emails go out unless send_updates says so."
+            ),
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "event_id": {"type": "string", "description": "From list_events"},
+                    "summary": {"type": "string"},
+                    "start": {"type": "string"},
+                    "end": {"type": "string"},
+                    "location": {"type": "string"},
+                    "description": {"type": "string"},
+                    "attendees": {"type": "string", "description": "Comma-separated emails; replaces the list"},
+                    "time_zone": {"type": "string"},
+                    "reminder_minutes": {"type": "string"},
+                    "send_updates": {"type": "string", "enum": list(SEND_UPDATES)},
+                    "calendar_id": {"type": "string", "description": "Calendar id, default primary"},
+                },
+                "required": ["event_id"],
+            },
+            "fn": t_update_event,
+        },
+        {
+            "name": "delete_event",
+            "description": (
+                f"Delete an event from {EMAIL}'s calendar. Confirm with the "
+                f"user first, naming the event. It stays in the calendar's "
+                f"trash for 30 days. No cancellation emails unless "
+                f"send_updates says so."
+            ),
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "event_id": {"type": "string", "description": "From list_events"},
+                    "send_updates": {"type": "string", "enum": list(SEND_UPDATES)},
+                    "calendar_id": {"type": "string", "description": "Calendar id, default primary"},
+                },
+                "required": ["event_id"],
+            },
+            "fn": t_delete_event,
+        },
+        {
+            "name": "list_calendars",
+            "description": (
+                f"The calendars {EMAIL} can see, with each one's id, name, zone "
+                f"and access role. Use an id as calendar_id on the other "
+                f"calendar tools; writes need role writer or owner."
+            ),
+            "schema": {"type": "object", "properties": {}},
+            "fn": t_list_calendars,
         },
     ]
 
