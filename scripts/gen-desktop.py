@@ -67,8 +67,7 @@ def build_path(*binaries):
     Claude Desktop launches child processes with a login-shell PATH that does
     not reliably include Homebrew, so a server that works in a terminal fails
     under the app with a bare 'gws not found'. Pin the directories the binaries
-    actually live in, plus the system ones gws-draft needs for jq, base64, tr
-    and awk.
+    actually live in, plus the system ones.
     """
     dirs = []
     for binary in binaries:
@@ -84,9 +83,11 @@ def build_path(*binaries):
 def entries(accounts):
     gen = load_generator()
     gws_bin = which("gws")
+    # jq is not used by the server — it builds its own MIME and talks to gws
+    # directly — but it is still what the skills' gws-draft runs on, and a
+    # setup missing it should hear about it here rather than at 2am.
     jq_bin = which("jq")
     path = build_path(gws_bin, jq_bin)
-    draft_helper = str(ACCOUNTS_DIR / "bin" / "gws-draft")
 
     out = {}
     for account in accounts:
@@ -97,7 +98,6 @@ def entries(accounts):
             "GWS_ACCOUNT_EMAIL": account["email"],
             "GWS_ACCOUNT_SLUG": slug,
             "GWS_BIN": gws_bin,
-            "GWS_DRAFT_HELPER": draft_helper,
             "PATH": path,
         }
         # Present only when the manifest says so. The server keys its calendar

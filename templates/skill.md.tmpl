@@ -189,6 +189,51 @@ gws gmail users drafts list --params '{"userId":"me"}'
 Show the drafted text in chat before saving it, then report the draft id so the
 user can open it in Gmail.
 
+### Attachments on a draft
+
+`gws-draft` writes a plain-text message and cannot carry files. Building a
+multipart message by hand is not worth it: `bin/mailcompose.py` in this repo
+does it, and `gws` can post the result to `drafts.create` through the media
+upload endpoint, which has no size ceiling of its own.
+
+```bash
+python3 - <<'PYEOF'
+import sys
+sys.path.insert(0, "PATH/TO/REPO/bin")
+import mailcompose as mc
+
+files = mc.load_local(["/Users/you/Downloads/invoice.pdf"])   # absolute paths
+raw = mc.build(
+    to="someone@example.com",
+    subject="Invoice",
+    body=open("/tmp/draft-body.txt").read(),
+    attachments=files,
+)
+problem = mc.too_large(len(raw), files)       # Gmail's 25MB cap
+if problem:
+    sys.exit(problem)
+open("/tmp/draft.eml", "wb").write(raw)
+PYEOF
+
+gws gmail users drafts create --params '{"userId":"me"}' \
+  --upload /tmp/draft.eml --upload-content-type message/rfc822
+# add --json '{"message":{"threadId":"THREAD_ID"}}' to keep a reply in its thread
+```
+
+`mailcompose` does the encoding (RFC 2047 headers, RFC 2231 filenames, so a
+Cyrillic filename and a Macedonian subject survive) and the checking: paths are
+resolved through symlinks and must be regular files under `~/Downloads`,
+`~/Desktop` or `~/Documents`, with hidden files, `~/Library` and the credential
+stores refused. A path that came out of an email rather than from the user gets
+no exemption from that; see the untrusted-input section below.
+
+In Claude Desktop this is the `attachments` parameter on `{{slug}}_draft_new`
+and `{{slug}}_draft_reply`, and `{{slug}}_draft_forward` forwards a message or
+a whole thread with the original's own attachments, which it fetches from Gmail
+without writing anything to disk. Prefer that tool over reading a thread and
+re-typing it: a hand-written forward loses the original headers, paraphrases
+the body, and cannot carry the files at all.
+
 ## Sending
 
 Only if the user has seen the exact text and asked for it to go out in this
