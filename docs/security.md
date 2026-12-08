@@ -30,7 +30,11 @@ explicitly, by URL. It deliberately does not use `-s gmail`: that flag only
 filters an interactive picker, and the picker opens with Cloud Platform
 pre-selected, so pressing enter grants `cloud-platform` too. Passing scope URLs
 means the granted set cannot be changed by a keystroke. Adding `drive` or
-`calendar` widens what every skill on that account can reach.
+`calendar` widens what every skill on that account can reach. `calendar: true`
+grants `calendar.readonly` plus `calendar.events`, so a skill on that account
+can create, move and delete events. Writes default to `sendUpdates: none`, so
+an event created from an injected instruction stays on your calendar and does
+not email anyone.
 
 **Anything with shell access.** These are local files readable by your user. The
 isolation is against confusion, not against an attacker already on the machine.

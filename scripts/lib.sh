@@ -27,13 +27,14 @@ parse_accounts() {
 
 GMAIL_SCOPE="https://www.googleapis.com/auth/gmail.modify"
 CALENDAR_SCOPE="https://www.googleapis.com/auth/calendar.readonly"
+CALENDAR_EVENTS_SCOPE="https://www.googleapis.com/auth/calendar.events"
 
 # The scopes an account's store must hold, space-separated, given the calendar
 # column from parse_accounts. Mirrors scopes_for() in gen-skills.py; the two
 # must agree or auth.sh asks for one thing and the skill documents another.
 required_scopes() {
   local scopes="$GMAIL_SCOPE"
-  [[ "${1:-false}" == "true" ]] && scopes="$scopes $CALENDAR_SCOPE"
+  [[ "${1:-false}" == "true" ]] && scopes="$scopes $CALENDAR_SCOPE $CALENDAR_EVENTS_SCOPE"
   printf '%s' "$scopes"
 }
 
@@ -58,13 +59,14 @@ missing_scopes() {
   printf '%s' "$missing"
 }
 
-# Short names for a scope list, for the verify table: gmail, gmail+calendar.
+# Short names for a scope list, for the verify table: gmail, gmail+calendar+events.
 scope_names() {
   local out="" s
   for s in $1; do
     case "$s" in
       "$GMAIL_SCOPE")    out="${out:+$out+}gmail" ;;
       "$CALENDAR_SCOPE") out="${out:+$out+}calendar" ;;
+      "$CALENDAR_EVENTS_SCOPE") out="${out:+$out+}events" ;;
       *)                 out="${out:+$out+}${s##*/}" ;;
     esac
   done

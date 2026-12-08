@@ -54,7 +54,7 @@ check:
 	@for f in scripts/*.py bin/gmail-mcp bin/mailparts.py; do python3 -c "import ast,sys; ast.parse(open(sys.argv[1]).read())" "$$f" || exit 1; done
 	@echo "python syntax ok"
 	@python3 scripts/gen-skills.py > /dev/null && echo "accounts.yml renders ok"
-	@python3 -c "import importlib.util as u,sys; s=u.spec_from_file_location('g','scripts/gen-skills.py'); m=u.module_from_spec(s); s.loader.exec_module(m); a=m.parse_manifest(open('accounts.example.yml').read()); assert not m.validate(a), m.validate(a); t=open('templates/skill.md.tmpl').read(); c=open('templates/calendar.md.tmpl').read(); r=[m.render(t,x,c) for x in a]; assert any('Calendar (read-only)' in x for x in r) and not all('Calendar (read-only)' in x for x in r)" \
+	@python3 -c "import importlib.util as u,sys; s=u.spec_from_file_location('g','scripts/gen-skills.py'); m=u.module_from_spec(s); s.loader.exec_module(m); a=m.parse_manifest(open('accounts.example.yml').read()); assert not m.validate(a), m.validate(a); t=open('templates/skill.md.tmpl').read(); c=open('templates/calendar.md.tmpl').read(); r=[m.render(t,x,c) for x in a]; assert any('events insert' in x for x in r) and not all('events insert' in x for x in r)" \
 		&& echo "accounts.example.yml renders ok, calendar on and off"
 	@git ls-files --error-unmatch accounts.yml >/dev/null 2>&1 \
 		&& { echo "FAIL: accounts.yml is tracked by git, it holds real addresses"; exit 1; } \

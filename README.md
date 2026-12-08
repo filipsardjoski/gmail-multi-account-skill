@@ -96,7 +96,8 @@ returns:
 | `<slug>_get_attachment` | the saved file's absolute path, name, mime type and size, plus the extracted text for PDFs and for text, CSV, TSV, ICS, JSON, XML and HTML |
 | `<slug>_list_drafts` | a draft id and message id per unsent draft |
 | `<slug>_draft_new`, `<slug>_draft_reply` | the new draft's id and the address it is from; nothing is ever sent |
-| `<slug>_list_events`, `<slug>_get_event` | calendar events, read-only, only when the manifest sets `calendar: true` |
+| `<slug>_list_events`, `<slug>_get_event`, `<slug>_list_calendars` | read calendar events and calendars, only when the manifest sets `calendar: true` |
+| `<slug>_create_event`, `<slug>_update_event`, `<slug>_delete_event` | write events, same condition; no invitation email unless `send_updates` asks for one |
 
 Two things about bodies and attachments are worth knowing, because they are
 where mail of this kind is most awkward:
@@ -209,10 +210,18 @@ underscores in skill names.
 ## Calendar
 
 Off by default. Set `calendar: true` on an account in `accounts.yml` and that
-account's store is authorised for `calendar.readonly` as well, its skill gains
-a read-only Calendar section (`+agenda`, `events list`, `events get`), and its
-desktop MCP server gains `list_events` and `get_event`. Nothing can create or
-change an event; the scope does not allow it.
+account's store is authorised for `calendar.readonly` and `calendar.events` as
+well. Its skill gains a Calendar section (`+agenda`, `events list`, `events
+get`, `events insert`, `events patch`, `events delete`), and its desktop MCP
+server gains `list_events`, `get_event`, `list_calendars`, `create_event`,
+`update_event` and `delete_event`.
+
+`calendar.events` writes events and nothing else: no sharing, no access
+changes, no deleting a calendar. Every write defaults to `sendUpdates: none`,
+so an event with attendees lands on the calendar without anyone being emailed;
+invitations go out only when the caller asks for them. That keeps the worst an
+injected instruction can do to an event on your own calendar, not mail sent in
+your name.
 
 `make auth` widens an existing store rather than skipping it: a store that
 holds the right mailbox but a narrower grant than the manifest asks for is

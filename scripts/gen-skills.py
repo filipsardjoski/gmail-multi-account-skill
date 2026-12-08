@@ -26,12 +26,16 @@ TRUE_WORDS = ("true", "yes", "on")
 FALSE_WORDS = ("false", "no", "off", "")
 
 GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.modify"
-# Read-only on purpose. The skills and the MCP server expose no calendar
-# writes, and a narrower grant is the whole reason calendar is opt-in.
+# calendar.readonly covers the calendar list and settings; calendar.events
+# adds creating, changing and deleting events, and nothing else. No ACL,
+# sharing or calendar-deletion rights, which the full calendar scope would
+# carry. Still opt-in per account, because the grant reaches everything on it.
 CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.readonly"
+CALENDAR_EVENTS_SCOPE = "https://www.googleapis.com/auth/calendar.events"
+CALENDAR_SCOPES = (CALENDAR_SCOPE, CALENDAR_EVENTS_SCOPE)
 
 CALENDAR_TEMPLATE = ROOT / "templates" / "calendar.md.tmpl"
-CALENDAR_HINT = ", or for calendar events, invites, meetings, availability on that account"
+CALENDAR_HINT = ", or for calendar events, invites, meetings, availability on that account, including creating, moving or deleting events in its calendar"
 
 
 def parse_manifest(text):
@@ -71,7 +75,7 @@ def scopes_for(account):
     """
     scopes = [GMAIL_SCOPE]
     if wants_calendar(account):
-        scopes.append(CALENDAR_SCOPE)
+        scopes.extend(CALENDAR_SCOPES)
     return scopes
 
 
