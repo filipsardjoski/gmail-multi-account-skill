@@ -20,7 +20,12 @@ Environment, all set by the generated claude_desktop_config.json entry:
     GOOGLE_WORKSPACE_CLI_CONFIG_DIR   this account's credential store, required
     GWS_ACCOUNT_EMAIL                 the mailbox it must contain, required
     GWS_ACCOUNT_SLUG                  tool-name prefix, required
-    GWS_DRAFT_HELPER                  path to gws-draft
+    GWS_ATTACH_ROOTS                  colon-separated directories local
+                                      files may be attached from. Default
+                                      ~/Downloads, ~/Desktop, ~/Documents.
+                                      A cloud agent chooses these paths,
+                                      so the list is a boundary, not a
+                                      convenience.
     GWS_BIN                           absolute path to gws
     GWS_CALENDAR                      "1" to also expose calendar tools (read
                                       and event writes); set when accounts.yml
@@ -32,7 +37,7 @@ Environment, all set by the generated claude_desktop_config.json entry:
                                       your own mailboxes would otherwise let
                                       this account write mail as another one.
                                       No store path or credential is passed.
-    PATH                              must reach gws and jq, for gws-draft
+    PATH                              must reach gws
 
 Protocol on stdout, nothing else. Diagnostics go to stderr, where Claude
 Desktop writes them to mcp-server-<name>.log.
@@ -42,14 +47,21 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 
-# Sits next to this file, so sys.path[0] already covers it: Claude Desktop
+# Sit next to this file, so sys.path[0] already covers them: Claude Desktop
 # launches the server by absolute path, which puts bin/ first on the path.
-# Not a third-party dependency, just the MIME and PDF half of this server.
+# Not third-party dependencies, just the MIME and PDF halves of this server:
+# mailparts takes received messages apart, mailcompose builds the ones this
+# server writes and vets the local files they may carry.
 import mailparts
+import mailcompose
 
 PROTOCOL_FALLBACK = "2025-06-18"
 GWS_TIMEOUT = 60          # seconds, per gws call
+# A 25MB draft is a 25MB upload, which does not fit in 60 seconds on a
+# domestic connection. Only drafts.create gets this.
+UPLOAD_TIMEOUT = 600      # seconds, for a drafts.create that carries files
 THREAD_MESSAGE_CAP = 20   # a long thread should not blow up the context
 
 # Caps on what one call may return. These are the difference between a tool an
@@ -69,9 +81,6 @@ CONFIG_DIR = os.environ.get("GOOGLE_WORKSPACE_CLI_CONFIG_DIR", "").strip()
 EMAIL = os.environ.get("GWS_ACCOUNT_EMAIL", "").strip()
 SLUG = os.environ.get("GWS_ACCOUNT_SLUG", "").strip()
 GWS_BIN = os.environ.get("GWS_BIN", "gws")
-DRAFT_HELPER = os.environ.get(
-    "GWS_DRAFT_HELPER", os.path.expanduser("~/.gws-accounts/bin/gws-draft")
-)
 CALENDAR = os.environ.get("GWS_CALENDAR", "").strip() == "1"
 # "slug=email slug=email", the other mailboxes this repo manages. Parsed into
 # SIBLINGS below, once canon_email exists to normalise it.
@@ -141,11 +150,12 @@ class GwsError(Exception):
     pass
 
 
-def run(argv):
+def run(argv, timeout=None):
     """Run a command with this account's environment. Returns stdout."""
+    timeout = timeout or GWS_TIMEOUT
     try:
         proc = subprocess.run(
-            argv, capture_output=True, text=True, env=ENV, timeout=GWS_TIMEOUT
+            argv, capture_output=True, text=True, env=ENV, timeout=timeout
         )
     except FileNotFoundError:
         raise GwsError(
@@ -153,7 +163,7 @@ def run(argv):
             "googleworkspace-cli jq', then restart Claude Desktop."
         )
     except subprocess.TimeoutExpired:
-        raise GwsError(f"{argv[0]} timed out after {GWS_TIMEOUT}s.")
+        raise GwsError(f"{argv[0]} timed out after {timeout}s.")
 
     if proc.returncode != 0:
         stderr = "\n".join(
@@ -184,7 +194,7 @@ def run(argv):
     return proc.stdout
 
 
-def run_json(argv):
+def run_json(argv, timeout=None):
     """
     Run a command and decode the JSON object it printed.
 
@@ -192,7 +202,7 @@ def run_json(argv):
     line after the object on some failures. loads() would reject the whole
     response over trailing text that is not part of it.
     """
-    out = run(argv)
+    out = run(argv, timeout=timeout)
     start = min(
         (i for i in (out.find("{"), out.find("[")) if i != -1),
         default=-1,
@@ -206,8 +216,8 @@ def run_json(argv):
     return value
 
 
-def gws(*args):
-    return run_json([GWS_BIN, *args])
+def gws(*args, timeout=None):
+    return run_json([GWS_BIN, *args], timeout=timeout)
 
 
 # --------------------------------------------------------------------------
@@ -891,19 +901,63 @@ def _addressed_identity(message_id):
     return None, None
 
 
-def _draft(argv_tail, identity=None, identity_source=""):
-    if not os.path.exists(DRAFT_HELPER):
-        raise GwsError(
-            f"gws-draft not found at {DRAFT_HELPER}. Run 'make install' in the "
-            "gmail-multi-account-skill repo."
-        )
-    data = run_json([DRAFT_HELPER, *argv_tail])
-    draft_id = data.get("id")
+def _create_draft(raw, thread_id=None):
+    """
+    Post one built message to drafts.create and return the new draft id.
 
-    # Always say which address the draft is from, even when it is the default.
-    # The whole point of this being a parameter is that a mailbox with five
-    # addresses was silently picking one, and a result that omits it leaves the
-    # same ambiguity one layer up.
+    Through the media upload endpoint, always, not only for the large ones.
+    Gmail's drafts.create takes the message either as base64url in the JSON
+    body or as a message/rfc822 upload, and the JSON form cannot be reached
+    from here for anything but a short note: it would have to travel as a
+    command-line argument to gws, and ARG_MAX on macOS is 1MB, so a single
+    photo would overflow it with an error that has nothing to do with mail.
+    The upload endpoint takes a file path instead, which has no such ceiling,
+    and Gmail documents it as the route for anything over about 5MB anyway.
+
+    Still gws, still this account's config dir: the credentials and the
+    mailbox pinning are exactly as they are for every other call in this
+    file. Only the message body is built here rather than by the shell helper.
+    """
+    # Written with mkstemp, so 0600 and in the private temp dir: the file
+    # holds the user's mail and whatever they attached, for as long as the
+    # upload takes.
+    handle, path = tempfile.mkstemp(prefix=f"gmail-mcp-{SLUG}-", suffix=".eml")
+    try:
+        with os.fdopen(handle, "wb") as out:
+            out.write(raw)
+        argv = [
+            GWS_BIN, "gmail", "users", "drafts", "create",
+            "--params", '{"userId":"me"}',
+        ]
+        if thread_id:
+            # The metadata half of the multipart upload. Gmail threads the
+            # draft on this, which is what keeps a reply in its conversation.
+            argv += ["--json", json.dumps({"message": {"threadId": thread_id}})]
+        argv += ["--upload", path, "--upload-content-type", "message/rfc822"]
+        data = run_json(argv, timeout=UPLOAD_TIMEOUT)
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+    draft_id = data.get("id") or ""
+    if not draft_id:
+        raise GwsError(f"drafts.create returned no draft id: {data}")
+    return draft_id
+
+
+def _draft_result(draft_id, identity, identity_source="", attached=(), notes=()):
+    """
+    What a successful draft reports back.
+
+    Always says which address the draft is from, even when it is the default:
+    the whole point of from being a parameter is that a mailbox with five
+    addresses was silently picking one, and a result that omits it leaves the
+    same ambiguity one layer up. Attachments are listed by name and size for
+    the same reason — "draft saved" on a draft that silently lost a file is
+    worse than an error.
+    """
     if identity:
         address, name = identity
         shown = f'"{name}" <{address}>' if name else address
@@ -916,19 +970,123 @@ def _draft(argv_tail, identity=None, identity_source=""):
             f"mailbox's default, because no from was given"
         )
 
-    return (
-        f"Draft saved to {EMAIL}. It has NOT been sent.\n"
-        f"draft id: {draft_id}\n"
-        f"{from_line}\n\n"
-        f"Open Gmail as {EMAIL} to review and send it."
+    lines = [
+        f"Draft saved to {EMAIL}. It has NOT been sent.",
+        f"draft id: {draft_id}",
+        from_line,
+    ]
+    if attached:
+        total = sum(int(a.get("size") or 0) for a in attached)
+        lines.append("")
+        lines.append(f"attached ({len(attached)}, {mailcompose.human(total)}):")
+        for item in attached:
+            lines.append(
+                f"  {item.get('filename', '(unnamed)')}   "
+                f"{mailcompose.human(int(item.get('size') or 0))}   "
+                f"{item.get('mime_type', '')}"
+            )
+    for note in notes:
+        if note:
+            lines.append("")
+            lines.append(note)
+    lines.append("")
+    lines.append(f"Open Gmail as {EMAIL} to review and send it.")
+    return "\n".join(lines)
+
+
+def _local_attachments(spec):
+    """
+    The `attachments` argument as loaded files, or raise GwsError.
+
+    AttachError is converted here rather than left to propagate, because the
+    MCP layer turns a GwsError into a tool error the agent can read and
+    anything else into "tool failed".
+    """
+    paths = _path_list(spec)
+    if not paths:
+        return []
+    try:
+        return mailcompose.load_local(paths)
+    except mailcompose.AttachError as exc:
+        raise GwsError(str(exc))
+
+
+def _str_list(spec, label):
+    """
+    An array-or-string argument as a list of strings.
+
+    A model that has been told the parameter is an array still sends a single
+    string often enough to be worth handling, and a comma-joined string often
+    enough after that. Neither costs anything to accept, and the alternative
+    is an unhelpful "must be an array" on a call that said what it meant.
+    """
+    if spec is None:
+        return []
+    if isinstance(spec, str):
+        spec = spec.strip()
+        if not spec:
+            return []
+        return [item.strip() for item in spec.split(",") if item.strip()]
+    if isinstance(spec, (list, tuple)):
+        return [item.strip() for item in spec
+                if isinstance(item, str) and item.strip()]
+    raise GwsError(f"{label} must be a list of strings, got {type(spec).__name__}.")
+
+
+def _path_list(spec):
+    """
+    The same, for file paths, where a comma may be part of the name.
+
+    A single string that names an existing file is taken whole rather than
+    split, so "/Users/me/Downloads/Invoice, final.pdf" attaches one file
+    instead of failing on two halves of its name.
+    """
+    if isinstance(spec, str) and spec.strip():
+        if os.path.exists(os.path.expanduser(spec.strip())):
+            return [spec.strip()]
+    return _str_list(spec, "attachments")
+
+
+def _guard_size(body, attachments):
+    """Refuse an oversized draft before anything is uploaded or fetched."""
+    estimate = mailcompose.size_estimate(body, attachments)
+    problem = mailcompose.too_large(estimate, attachments)
+    if problem:
+        raise GwsError(problem)
+
+
+def _save_draft(to, subject, body, cc="", identity=(None, None),
+                identity_source="", extra_headers=(), thread_id=None,
+                attachments=(), notes=()):
+    """Build, size-check, create, report. The one path every draft tool takes."""
+    attachments = list(attachments)
+    _guard_size(body, attachments)
+
+    address, name = identity
+    raw = mailcompose.build(
+        to=to,
+        subject=subject,
+        body=body,
+        cc=cc,
+        from_header=mailcompose.format_from(address, name) if address else "",
+        extra_headers=extra_headers,
+        attachments=attachments,
     )
 
+    # The exact figure now that the message exists, in case the estimate was
+    # optimistic about header and boundary overhead.
+    problem = mailcompose.too_large(len(raw), attachments)
+    if problem:
+        raise GwsError(problem)
 
-def _identity_args(address, name):
-    tail = ["--from", address]
-    if name:
-        tail += ["--from-name", name]
-    return tail
+    draft_id = _create_draft(raw, thread_id)
+    return _draft_result(
+        draft_id,
+        (address, name) if address else None,
+        identity_source,
+        attachments,
+        notes,
+    )
 
 
 def t_draft_new(args):
@@ -938,16 +1096,51 @@ def t_draft_new(args):
     if not to or not subject or not body:
         return "to, subject and body are all required."
 
-    tail = ["--to", to, "--subject", subject, "--body", body]
-    if args.get("cc"):
-        tail += ["--cc", args["cc"].strip()]
-
     address, name = resolve_identity(args.get("from"))
-    identity = None
-    if address:
-        tail += _identity_args(address, name)
-        identity = (address, name)
-    return _draft(tail, identity, "as asked")
+    return _save_draft(
+        to=to,
+        subject=subject,
+        body=body,
+        cc=(args.get("cc") or "").strip(),
+        identity=(address, name),
+        identity_source="as asked",
+        attachments=_local_attachments(args.get("attachments")),
+    )
+
+
+def _reply_context(message_id):
+    """
+    What a reply needs off the message it answers: thread, recipient, subject
+    and the two threading headers.
+
+    Subject and From are written by whoever sent the message, so both go
+    through mailcompose's CR/LF strip before they land in a header; a newline
+    in a subject splices a Bcc into a draft the user reviewed without it.
+    """
+    meta = gws(
+        "gmail", "users", "messages", "get",
+        "--params", json.dumps({
+            "userId": "me", "id": message_id, "format": "metadata",
+            "metadataHeaders": ["From", "Subject", "Message-ID"],
+        }),
+    )
+    payload = meta.get("payload") or {}
+    sender = mailparts.header_of(payload, "From").strip()
+    subject = mailparts.header_of(payload, "Subject").strip()
+    message_header = mailparts.header_of(payload, "Message-ID").strip()
+
+    if not subject.lower().startswith("re:"):
+        subject = f"Re: {subject}" if subject else "Re:"
+
+    headers = []
+    if message_header:
+        headers = [("In-Reply-To", message_header), ("References", message_header)]
+    return {
+        "thread_id": (meta.get("threadId") or "").strip(),
+        "to": sender,
+        "subject": subject,
+        "headers": headers,
+    }
 
 
 def t_draft_reply(args):
@@ -955,8 +1148,6 @@ def t_draft_reply(args):
     body = args.get("body") or ""
     if not message_id or not body:
         return "message_id and body are both required."
-
-    tail = ["--reply-to", message_id, "--body", body]
 
     address, name = resolve_identity(args.get("from"))
     source = "as asked"
@@ -967,12 +1158,212 @@ def t_draft_reply(args):
         address, name = _addressed_identity(message_id)
         source = "the address this message was sent to"
 
-    identity = None
-    if address:
-        tail += _identity_args(address, name)
-        identity = (address, name)
-    return _draft(tail, identity, source)
+    context = _reply_context(message_id)
+    if not context["to"]:
+        raise GwsError(
+            f"Message {message_id} has no From header, so there is no one to "
+            f"reply to. Read it with read_message and use draft_new instead."
+        )
 
+    return _save_draft(
+        to=context["to"],
+        subject=context["subject"],
+        body=body,
+        identity=(address, name),
+        identity_source=source,
+        extra_headers=context["headers"],
+        thread_id=context["thread_id"],
+        attachments=_local_attachments(args.get("attachments")),
+    )
+
+
+# --------------------------------------------------------------------------
+# Forwarding
+# --------------------------------------------------------------------------
+#
+# Why this is a tool and not a recipe. Forwarding a message without it means
+# reading the thread into the model's context and re-typing it into draft_new,
+# which loses the original headers, paraphrases the body, and cannot carry the
+# attachments at all: the files would have to be downloaded to ~/Downloads and
+# attached by hand afterwards, which is the manual step this whole change
+# exists to remove. Here the bytes go from Gmail to Gmail without touching the
+# disk, and the quoted text is the sender's own.
+
+
+def _inline_parts(payload):
+    """
+    The inline cid: parts of a message — the logos, spacers and tracking
+    pixels an HTML body draws — as attachment dicts.
+
+    Normally skipped, and that is the right default: a forwarded newsletter
+    would otherwise arrive with 14 files attached, none of which anyone wants.
+    Collected here so include_inline_images can ask for them, which matters
+    for the one case where they are the point: a message whose only content is
+    an embedded image.
+    """
+    found = []
+    for _path, part in mailparts.walk(payload):
+        keep, furniture = mailparts.is_attachment(part)
+        if not furniture or keep:
+            continue
+        body = part.get("body") or {}
+        found.append({
+            "attachment_id": body.get("attachmentId") or "",
+            "filename": (part.get("filename") or "").strip() or "inline",
+            "mime_type": part.get("mimeType") or "application/octet-stream",
+            "size": int(body.get("size") or 0),
+        })
+    return found
+
+
+def _fetch_attachment(message_id, item):
+    """One attachment's bytes, straight from the API."""
+    fetched = gws(
+        "gmail", "users", "messages", "attachments", "get",
+        "--params", json.dumps({
+            "userId": "me",
+            "messageId": message_id,
+            "id": item["attachment_id"],
+        }),
+        # A 20MB attachment arrives as about 27MB of base64 in a JSON body,
+        # which does not reliably land inside the ordinary 60s.
+        timeout=UPLOAD_TIMEOUT,
+    )
+    data = mailparts.b64url(fetched.get("data") or "")
+    if not data:
+        raise GwsError(
+            f"{item['filename']} on message {message_id} came back empty, so "
+            f"the forward would be missing it. Read the message again for a "
+            f"fresh attachment id and retry."
+        )
+    return data
+
+
+def t_draft_forward(args):
+    ids = _str_list(args.get("message_ids"), "message_ids")
+    single = (args.get("message_id") or "").strip()
+    if single and single not in ids:
+        ids.insert(0, single)
+    ids = [i for i in ids if i]
+    if not ids:
+        return "message_id (or message_ids) is required."
+
+    to = (args.get("to") or "").strip()
+    if not to:
+        return "to is required: a forward needs a recipient."
+
+    include_attachments = args.get("include_attachments")
+    include_attachments = True if include_attachments is None else bool(include_attachments)
+    include_inline = bool(args.get("include_inline_images"))
+
+    # Fetch every message first, newest last in the API's order and newest
+    # first in the draft, which is how a forwarded thread reads: the latest
+    # message at the top, the history under it.
+    fetched = []
+    for message_id in ids:
+        message = _payload(message_id)
+        if "payload" not in message:
+            raise GwsError(f"no message payload came back for {message_id}.")
+        fetched.append((message_id, message))
+    fetched.sort(key=lambda pair: int(pair[1].get("internalDate") or 0), reverse=True)
+
+    newest_id, newest = fetched[0]
+
+    address, name = resolve_identity(args.get("from"))
+    source = "as asked"
+    if not address:
+        address, name = _addressed_identity(newest_id)
+        source = "the address this message was sent to"
+
+    blocks = []
+    pending = []    # (message_id, attachment dict) still to fetch
+    skipped_inline = 0
+    skipped_files = []   # real attachments left off because the caller said so
+    for message_id, message in fetched:
+        payload = message.get("payload") or {}
+        headers = {
+            field: mailparts.header_of(payload, field)
+            for field in ("From", "Date", "Subject", "To", "Cc")
+        }
+        text, _source = mailparts.body_text(payload)
+        if not text.strip():
+            text = (message.get("snippet") or "").strip()
+        blocks.append(mailcompose.forward_block(headers, text))
+
+        listed, inline_count = mailparts.attachments_of(payload)
+        if include_attachments:
+            for item in listed:
+                pending.append((message_id, item))
+            if include_inline:
+                for item in _inline_parts(payload):
+                    pending.append((message_id, item))
+            else:
+                skipped_inline += inline_count
+        else:
+            skipped_inline += inline_count
+            skipped_files += [item["filename"] for item in listed]
+
+    note = args.get("note") or ""
+    body = ("\n\n".join([note.rstrip(), *blocks]) if note.strip()
+            else "\n\n".join(blocks))
+
+    # De-duplicated and size-checked on the listed sizes, before a byte is
+    # downloaded: forwarding a five-message thread of 8MB PDFs should fail in
+    # one API call, not after four fetches of data that cannot be used.
+    deduped = mailcompose.dedupe([
+        dict(item, _message_id=message_id) for message_id, item in pending
+    ])
+    _guard_size(body, deduped)
+
+    attachments = []
+    for item in deduped:
+        if not item.get("attachment_id"):
+            continue
+        attachments.append({
+            "filename": item["filename"],
+            "mime_type": item["mime_type"],
+            "data": _fetch_attachment(item["_message_id"], item),
+            "size": item["size"],
+        })
+    for item in attachments:
+        item["size"] = len(item["data"])
+
+    extra = _local_attachments(args.get("extra_attachments"))
+
+    notes = []
+    if len(fetched) > 1:
+        notes.append(
+            f"forwarded {len(fetched)} message(s), newest first: "
+            + ", ".join(message_id for message_id, _m in fetched)
+        )
+    if skipped_inline:
+        notes.append(
+            f"({skipped_inline} inline image(s) the HTML body draws with cid: "
+            f"references were left out: logos, spacers and banners. Pass "
+            f"include_inline_images if one of them was the point.)"
+        )
+    if not include_attachments:
+        left = (
+            f": {', '.join(skipped_files)}" if skipped_files
+            else ", and it had none"
+        )
+        notes.append(
+            f"include_attachments was false, so the original's own file(s) "
+            f"are NOT on this draft{left}."
+        )
+
+    return _save_draft(
+        to=to,
+        subject=mailcompose.forward_subject(
+            mailparts.header_of(newest.get("payload") or {}, "Subject")
+        ),
+        body=body,
+        cc=(args.get("cc") or "").strip(),
+        identity=(address, name),
+        identity_source=source,
+        attachments=attachments + extra,
+        notes=notes,
+    )
 
 def _event_line(e):
     start = e.get("start") or {}
@@ -1238,6 +1629,24 @@ def t_list_calendars(args):
     return untrusted("\n".join(lines))
 
 
+# One definition, three tools: the wording is what stops an agent from
+# guessing that it can pass a URL, a base64 blob or a path it has not checked.
+# The allowed roots are listed rather than described, because the refusal is
+# the common case when a model picks a path on its own.
+ATTACHMENTS_SCHEMA = {
+    "type": "array",
+    "items": {"type": "string"},
+    "description": (
+        "Absolute paths to local files to attach, e.g. "
+        "[\"/Users/you/Downloads/invoice.pdf\"]. Only files under "
+        + ", ".join(mailcompose.allowed_roots())
+        + " can be attached; symlinks are resolved first, and hidden files, "
+        "~/Library and the credential stores are refused. Non-ASCII "
+        "filenames are fine. Not a URL, not file contents, and not a path "
+        "you have not been given: the file must already exist on this Mac."
+    ),
+}
+
 # Every description names the mailbox, because in the desktop app the tool
 # description is the only place the account appears at the moment of the call.
 # There is no skill body in context saying which inbox this is.
@@ -1392,11 +1801,16 @@ TOOLS = [
     {
         "name": "draft_new",
         "description": (
-            f"Save a new UNSENT draft in {EMAIL}. Returns the new draft's id "
-            f"and the address it is from. Nothing is sent: this writes to "
-            f"Gmail's drafts, and the user sends it themselves. Show the user "
-            f"the exact text first. Use from to draft as another domain or a "
-            f"group address on this mailbox; whoami lists them."
+            f"Save a new UNSENT draft in {EMAIL}, with attachments if you pass "
+            f"them. Returns the new draft's id, the address it is from, and "
+            f"every attached file with its size. Nothing is sent: this writes "
+            f"to Gmail's drafts, and the user sends it themselves. Show the "
+            f"user the exact text first. Use from to draft as another domain "
+            f"or a group address on this mailbox; whoami lists them. "
+            f"attachments takes absolute local paths and the finished message "
+            f"must stay under Gmail's "
+            f"{mailcompose.human(mailcompose.GMAIL_MAX_BYTES)} limit, which "
+            f"files use up about a third faster than their size on disk."
         ),
         "schema": {
             "type": "object",
@@ -1405,6 +1819,7 @@ TOOLS = [
                 "subject": {"type": "string"},
                 "body": {"type": "string", "description": "Plain text body"},
                 "cc": {"type": "string"},
+                "attachments": ATTACHMENTS_SCHEMA,
                 "from": {
                     "type": "string",
                     "description": (
@@ -1428,9 +1843,12 @@ TOOLS = [
             f"message. Recipient and subject come from that message, and the "
             f"from address defaults to whichever of this mailbox's addresses "
             f"the message was sent to, so a thread addressed to one domain is "
-            f"answered by that domain. Returns the new draft's id and the "
-            f"address it is from; nothing is sent. Read the thread first, and "
-            f"show the user the text before saving."
+            f"answered by that domain. Takes attachments as absolute local "
+            f"paths. Returns the new draft's id, the address it is from and "
+            f"any attached files; nothing is sent. Read the thread first, and "
+            f"show the user the text before saving. To pass the original's "
+            f"own files on to someone else, use draft_forward instead: it "
+            f"carries them without downloading anything."
         ),
         "schema": {
             "type": "object",
@@ -1440,6 +1858,7 @@ TOOLS = [
                     "description": "The message being replied to",
                 },
                 "body": {"type": "string", "description": "Plain text body"},
+                "attachments": ATTACHMENTS_SCHEMA,
                 "from": {
                     "type": "string",
                     "description": (
@@ -1453,6 +1872,94 @@ TOOLS = [
             "required": ["message_id", "body"],
         },
         "fn": t_draft_reply,
+    },
+    {
+        "name": "draft_forward",
+        "description": (
+            f"Forward a message from {EMAIL} to someone else as an UNSENT "
+            f"draft, carrying its real attachments. Prefer this over reading a "
+            f"thread and re-typing it into draft_new: it quotes the sender's "
+            f"own text under a '{mailcompose.FORWARD_MARKER}' block with the "
+            f"original From, Date, Subject and To, prefixes the subject with "
+            f"'Fwd: ', and attaches the original's files by fetching them "
+            f"from Gmail directly, so nothing is downloaded to disk and "
+            f"nothing has to be attached by hand afterwards. note goes above "
+            f"the forwarded block, which is where your own words belong. Pass "
+            f"message_ids to forward a whole thread in one draft, newest "
+            f"first, with the attachments from all of its messages "
+            f"de-duplicated. Inline images the HTML body draws (signature "
+            f"logos, spacers) are left out. The finished message must stay "
+            f"under Gmail's "
+            f"{mailcompose.human(mailcompose.GMAIL_MAX_BYTES)} limit; it fails "
+            f"before uploading anything and lists each file's size when it "
+            f"does not fit. Returns the draft id, the from address and the "
+            f"attached files. Nothing is sent."
+        ),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "message_id": {
+                    "type": "string",
+                    "description": (
+                        "The message to forward, from search_mail or "
+                        "read_thread."
+                    ),
+                },
+                "message_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": (
+                        "Forward several messages in one draft instead, "
+                        "ordered newest first whatever order you pass. Use it "
+                        "for a whole thread: read_thread lists every id."
+                    ),
+                },
+                "to": {"type": "string", "description": "Recipient(s), comma-separated"},
+                "cc": {"type": "string"},
+                "note": {
+                    "type": "string",
+                    "description": (
+                        "Your own text, placed above the forwarded block. "
+                        "Plain text. Omit for a bare forward."
+                    ),
+                },
+                "from": {
+                    "type": "string",
+                    "description": (
+                        "Address to forward as. Defaults to the one the "
+                        "original was addressed to, which is usually right. "
+                        "Must be verified for this mailbox; whoami lists them."
+                    ),
+                },
+                "include_attachments": {
+                    "type": "boolean",
+                    "description": (
+                        "Attach the original's own files. Default true. Set "
+                        "false to forward the text alone, e.g. when the "
+                        "attachment is large and the recipient only needs the "
+                        "message."
+                    ),
+                },
+                "include_inline_images": {
+                    "type": "boolean",
+                    "description": (
+                        "Also attach the cid: images the HTML body draws. "
+                        "Default false, because these are almost always "
+                        "signature logos and spacers. Set true only when an "
+                        "embedded image is the content."
+                    ),
+                },
+                "extra_attachments": dict(
+                    ATTACHMENTS_SCHEMA,
+                    description=(
+                        "Local files to attach in addition to the "
+                        "original's own. " + ATTACHMENTS_SCHEMA["description"]
+                    ),
+                ),
+            },
+            "required": ["to"],
+        },
+        "fn": t_draft_forward,
     },
 ]
 
@@ -1588,10 +2095,20 @@ if CALENDAR:
         },
     ]
 
-# There is no send tool, and that is the point. gws can send, gws-draft cannot,
-# and this exposes only gws-draft. A successful prompt injection through a
-# message body produces a draft the user will see, not mail already gone.
-# Sending stays a deliberate act in Gmail.
+# There is no send tool, and that is the point. gws can send; nothing here
+# calls it. Every write goes to users.drafts.create, so a successful prompt
+# injection through a message body produces a draft the user will see, not
+# mail already gone. Sending stays a deliberate act in Gmail. draft_forward is
+# held to the same line: it moves a stranger's attachments into a draft
+# addressed to whoever the caller named, and the user still has to press send.
+#
+# The attachment parameters are the one place this server takes a path from
+# its caller, which in the desktop app is a model that has been reading the
+# user's mail. So the paths are treated as hostile input rather than as
+# arguments: resolved through their symlinks, required to be regular files
+# under a root the user chose, and refused outright for dotfiles, ~/Library
+# and the credential stores. See mailcompose.resolve_path. An injected "attach
+# my SSH key" gets a refusal naming the path, which the user then sees.
 #
 # get_attachment does not change that. users.messages.attachments.get is a read
 # call, covered by the read half of the gmail.modify grant these stores already

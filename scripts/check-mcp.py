@@ -133,6 +133,11 @@ def check(slug, entry, calendar):
             return False, "calendar enabled but no list_events tool, rerun make desktop"
         if has_calendar and not calendar:
             return False, "list_events listed but calendar is off, rerun make desktop"
+        if f"{slug}_draft_forward" not in tools:
+            return False, (
+                "no draft_forward tool; restart Claude Desktop so it "
+                "relaunches the updated bin/gmail-mcp"
+            )
         if calendar and f"{slug}_create_event" not in tools:
             return False, (
                 "calendar enabled but no create_event tool; restart Claude "
